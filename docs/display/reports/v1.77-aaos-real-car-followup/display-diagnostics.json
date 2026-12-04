@@ -1,0 +1,112 @@
+{
+  "capturedAt": "2026-11-15T23:21:10+00:00",
+  "serial": "emulator-5556",
+  "package": "com.polestar4.drivefilemanager",
+  "appVersion": "1.77",
+  "reference": {
+    "developmentResolutionPx": "1920x1080",
+    "aspectRatio": "16:9",
+    "realVehicleDpi": "unverified",
+    "realVehicleAppWindow": "unverified"
+  },
+  "display": {
+    "physicalSizePx": "1920x1080",
+    "sizeOverridePx": null,
+    "effectiveSizePx": "1920x1080",
+    "wmBaseDensityDpi": "160",
+    "wmDensityOverrideDpi": null,
+    "effectiveWmDensityDpi": "160",
+    "appLogicalDensityDpi": 229,
+    "orientation": 2
+  },
+  "screenshot": {
+    "path": "docs\\display\\reports\\v1.77-aaos-real-car-followup\\display-current.png",
+    "widthPx": 1920,
+    "heightPx": 1080
+  },
+  "appWindowMetrics": {
+    "package": "com.polestar4.drivefilemanager",
+    "activity": "MainActivity",
+    "apiLevel": 34,
+    "windowBoundsPx": {
+      "left": 0,
+      "top": 0,
+      "right": 1920,
+      "bottom": 1080
+    },
+    "systemBarsInsetsPx": {
+      "left": 0,
+      "top": 76,
+      "right": 0,
+      "bottom": 96
+    },
+    "contentVisible": true,
+    "contentBoundsPx": {
+      "left": 34,
+      "top": 101,
+      "right": 1886,
+      "bottom": 967
+    },
+    "contentWidthPx": 1852,
+    "contentHeightPx": 866,
+    "bodyScrollRangePx": 641,
+    "bodyScrollExtentPx": 641,
+    "bodyScrollYpx": 0,
+    "densityDpi": 229,
+    "density": 1.43125,
+    "configWidthDp": 1920,
+    "windowWidthDp": 1341,
+    "smallestWidthDp": 1080,
+    "orientation": 2,
+    "automotiveFeature": true,
+    "vehicleLayout": true,
+    "wideLayout": true,
+    "multiWindow": false,
+    "supportsLargeScreens": true,
+    "resizeableForScreens": true,
+    "compatibleWidthLimitDp": 0,
+    "largestWidthLimitDp": 0,
+    "compatibilityWidthLimitExceeded": false,
+    "targetSdk": 35,
+    "displayId": 0
+  },
+  "systemDisplayDumpAvailable": true,
+  "windowDumpAvailable": true,
+  "compatibility": {
+    "supportsLargeScreens": true,
+    "resizeableForScreens": true,
+    "compatibleWidthLimitDp": 0,
+    "largestWidthLimitDp": 0,
+    "widthLimitExceeded": false,
+    "systemDumpSignals": [],
+    "exactRuntimeScalingState": "unavailable from public app API"
+  },
+  "accessibility": {
+    "visibleNodeCount": 146,
+    "clippedVisibleNodes": []
+  },
+  "layout": {
+    "automotiveFeature": true,
+    "vehicleLayout": true,
+    "wideLayout": true,
+    "bodyScrollOverflow": false,
+    "bodyScrollRangePx": 641,
+    "bodyScrollExtentPx": 641,
+    "bodyScrollViewportDp": 447.9
+  },
+  "knownAvdDvrErrorDismissed": true,
+  "baselineComparison": null,
+  "checks": {
+    "physicalResolutionRead": true,
+    "effectiveResolutionMatches1920x1080DevelopmentTarget": true,
+    "wmDensityRead": true,
+    "appLogicalDensityRead": true,
+    "screenshotMatchesEffectiveDisplay": true,
+    "appWindowMetricsRead": true,
+    "contentAreaMeasured": true,
+    "vehicleLayoutSelected": true,
+    "compatibilityConstraintsMeasured": true,
+    "noVisibleNodeClipping": true,
+    "verticalScrollViewportAtLeast48dpWhenNeeded": true
+  }
+}

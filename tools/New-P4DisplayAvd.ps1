@@ -1,9 +1,12 @@
+param([string]$Name = 'P4Polestar4FHD1920x1080_API34')
+
 $ErrorActionPreference = 'Stop'
 
-$name = 'P4DisplayAAOS1920x1200_TEMP160'
+$name = $Name
+if ($name -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid AVD name: $name" }
 $avdRoot = Join-Path $env:USERPROFILE '.android\avd'
 $configPath = Join-Path $avdRoot "$name.avd\config.ini"
-$image = 'system-images;android-33;android-automotive;x86_64'
+$image = 'system-images;android-34-ext9;android-automotive;x86_64'
 $avdManager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\avdmanager.bat'
 
 if (-not (Test-Path -LiteralPath $avdManager)) { throw "avdmanager not found: $avdManager" }
@@ -13,12 +16,12 @@ if (-not (Test-Path -LiteralPath $configPath)) {
 }
 
 $existing = Get-Content -LiteralPath $configPath -Raw
-if ($existing -notmatch '(?m)^target=android-33\r?$' -or
-    $existing -notmatch '(?m)^tag\.id=android-automotive\r?$') { throw "Existing AVD is not an Android Automotive API 33 profile: $name" }
+if ($existing -notmatch '(?m)^target=android-34-ext9\r?$' -or
+    $existing -notmatch '(?m)^tag\.id=android-automotive\r?$') { throw "Existing AVD is not an Android Automotive API 34 profile: $name" }
 
 $settings = [ordered]@{
     'hw.lcd.width' = '1920'
-    'hw.lcd.height' = '1200'
+    'hw.lcd.height' = '1080'
     'hw.lcd.density' = '160'
     'hw.initialOrientation' = 'landscape'
     'hw.gpu.enabled' = 'yes'
@@ -37,7 +40,7 @@ foreach ($key in $settings.Keys) {
 [System.IO.File]::WriteAllLines($configPath, $lines, [System.Text.UTF8Encoding]::new($false))
 
 $configured = Get-Content -LiteralPath $configPath -Raw
-foreach ($setting in @('hw.lcd.width=1920', 'hw.lcd.height=1200', 'hw.lcd.density=160', 'hw.initialOrientation=landscape', 'tag.id=android-automotive')) {
+foreach ($setting in @('hw.lcd.width=1920', 'hw.lcd.height=1080', 'hw.lcd.density=160', 'hw.initialOrientation=landscape', 'tag.id=android-automotive')) {
     if ($configured -notmatch "(?m)^$([regex]::Escape($setting))\r?$") { throw "AVD verification failed: $setting" }
 }
-Write-Output "Configured: $name (1920x1200, temporary 160 dpi, Android Automotive API 33)"
+Write-Output "Configured: $name (physical 1920x1080, temporary 160 dpi, Android Automotive API 34)"

@@ -21,6 +21,7 @@ class DvrSessionManager(
 
     private val lock = Any()
     private var activeLeases = 0
+    private var activeScopes = 0
     private var ownsFileListMode = false
 
     fun <T> withFileList(reason: String, block: () -> T): T = synchronized(lock) {
@@ -40,13 +41,31 @@ class DvrSessionManager(
             }
             true
         }
+        activeScopes++
         try {
             block()
         } finally {
-            if (changed) {
-                if (activeLeases == 0) leaveMode(reason)
-                else record("file-list", "file-list", reason, "leave-deferred-active-playback")
-            }
+            activeScopes--
+            if (activeScopes == 0 && activeLeases == 0 && ownsFileListMode) leaveMode(reason)
+            else if (changed && (activeLeases > 0 || activeScopes > 0)) record("file-list", "file-list", reason, "leave-deferred-active-playback")
+        }
+    }
+
+    /** Re-enter file-list mode if the DVR drops it while a long media response is streaming. */
+    fun ensureFileList(reason: String): Boolean = synchronized(lock) {
+        if (runCatching { isInFileList() }.getOrDefault(false)) {
+            record("file-list", "file-list", reason, "recovery-already-in-state")
+            return@synchronized true
+        }
+        record("normal", "file-list", reason, "recovery-request")
+        try {
+            enterFileList()
+            ownsFileListMode = true
+            record("normal", "file-list", reason, "recovered")
+            true
+        } catch (error: Throwable) {
+            record("normal", "file-list", reason, "recovery-failed")
+            throw error
         }
     }
 
@@ -72,7 +91,7 @@ class DvrSessionManager(
                 if (!closed) {
                     closed = true
                     activeLeases--
-                    if (activeLeases == 0 && ownsFileListMode) leaveMode(reason)
+                    if (activeLeases == 0 && activeScopes == 0 && ownsFileListMode) leaveMode(reason)
                     else record("file-list", "file-list", reason, "lease-closed")
                 }
             }

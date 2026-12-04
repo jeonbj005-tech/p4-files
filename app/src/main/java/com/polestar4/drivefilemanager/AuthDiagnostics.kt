@@ -18,10 +18,8 @@ object AuthDiagnostics {
         return if(signature==null)"UNAVAILABLE" else MessageDigest.getInstance("SHA-1").digest(signature.toByteArray()).joinToString(":"){String.format("%02X",it)}
     }
     fun report(context:Context):String {
-        val gmsStatus=try{val info=context.packageManager.getPackageInfo("com.google.android.gms",0);"AVAILABLE ${info.versionName}"}catch(_:Exception){"NOT_AVAILABLE"}
-        val authClient=try{Class.forName("com.google.android.gms.auth.api.identity.Identity");"AVAILABLE"}catch(_:Exception){"NOT_BUNDLED"}
         val api=DriveApi(context)
-        return "package=${context.packageName}\napplicationId=${BuildConfig.APPLICATION_ID}\nversion=${BuildConfig.VERSION_NAME}\nsha1=${fingerprint(context)}\nandroid=${Build.VERSION.RELEASE}\nsdk=${Build.VERSION.SDK_INT}\ngooglePlayServices=$gmsStatus\nauthorizationClient=$authClient\nauthMode=VEHICLE_DEVICE_CODE_ONLY\nactiveSession=${if(api.vehicleMode)"VEHICLE_DEVICE_CODE" else if(api.connected)"LEGACY_PLAY_SERVICES" else "NONE"}\nphoneScope=${DriveApi.VEHICLE_SCOPE}\nvehicleScope=${DriveApi.VEHICLE_SCOPE}\nvehicleClientConfigured=${BuildConfig.TV_OAUTH_CLIENT_ID.isNotBlank()}\nvehicleClientSecretConfigured=${BuildConfig.TV_OAUTH_CLIENT_SECRET.isNotBlank()}\nvehicleOAuthType=TVS_AND_LIMITED_INPUT_DEVICES\n"
+        return "package=${context.packageName}\napplicationId=${BuildConfig.APPLICATION_ID}\nversion=${BuildConfig.VERSION_NAME}\nsha1=${fingerprint(context)}\nandroid=${Build.VERSION.RELEASE}\nsdk=${Build.VERSION.SDK_INT}\nauthMode=VEHICLE_DEVICE_CODE_ONLY\nactiveSession=${if(api.vehicleMode&&api.connected)"VEHICLE_DEVICE_CODE" else "NONE"}\nvehicleScope=${DriveApi.VEHICLE_SCOPE}\nvehicleClientConfigured=${BuildConfig.TV_OAUTH_CLIENT_ID.isNotBlank()}\nvehicleClientSecretConfigured=${BuildConfig.TV_OAUTH_CLIENT_SECRET.isNotBlank()}\nvehicleOAuthType=TVS_AND_LIMITED_INPUT_DEVICES\n"
     }
 }
 

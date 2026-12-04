@@ -53,9 +53,9 @@ if ($Action -eq 'Configure') {
         [System.IO.File]::WriteAllText($statePath, $json, [System.Text.UTF8Encoding]::new($false))
     }
 
-    Invoke-AdbShell @('wm', 'size', '1920x1200') | Out-Null
+    Invoke-AdbShell @('wm', 'size', '1920x1080') | Out-Null
     Invoke-AdbShell @('wm', 'density', '160') | Out-Null
-    Write-Output "Configured ${Serial}: 1920x1200 at temporary 160 dpi. Original overrides saved to $statePath"
+    Write-Output "Configured ${Serial}: 1920x1080 at temporary 160 dpi. Original overrides saved to $statePath"
     Write-Output 'The AVD orientation is unchanged; use a landscape AAOS profile.'
     return
 }

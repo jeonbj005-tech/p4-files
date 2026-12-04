@@ -46,7 +46,7 @@ class AppUpdater(private val context: Context) {
             size = json.getLong("size"),
             signingCertificateSha256 = json.getString("signingCertificateSha256").uppercase(),
             notes = json.optString("notes")
-        ).also(::validateRelease)
+        ).also { validateRelease(it, requireInstalledSigner = false) }
     }
 
     fun installedVersionCode(): Long = versionCode(context.packageManager.getPackageInfo(context.packageName, 0))
@@ -133,14 +133,18 @@ class AppUpdater(private val context: Context) {
         }
     }
 
-    private fun validateRelease(info: UpdateInfo) {
+    private fun validateRelease(info: UpdateInfo, requireInstalledSigner: Boolean = true) {
         require(info.packageName == context.packageName) { "업데이트 패키지가 P4 Files와 다릅니다." }
         require(info.versionCode > 0 && info.versionName.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,99}"))) { "업데이트 버전 정보가 올바르지 않습니다." }
         require(info.minimumSdk in 1..Build.VERSION.SDK_INT) { "이 업데이트는 현재 Android 버전과 호환되지 않습니다." }
         require(info.apkUrl == "https://github.com/$REPOSITORY/releases/download/v${info.versionName}/$APK_NAME${info.versionName}.apk") { "APK 주소가 이 저장소의 버전별 Release와 일치하지 않습니다." }
         require(SHA256.matches(info.sha256) && SHA256.matches(info.signingCertificateSha256)) { "업데이트 해시 형식이 올바르지 않습니다." }
         require(info.size in 1..MAX_APK_BYTES) { "APK 크기가 허용 범위를 벗어났습니다." }
-        require(info.signingCertificateSha256.equals(installedSignerSha256(), true)) { "업데이트 서명이 현재 설치본과 다릅니다." }
+        if (requireInstalledSigner) {
+            require(info.signingCertificateSha256.equals(installedSignerSha256(), true)) {
+                "GitHub APK 서명이 현재 설치본과 다릅니다. 같은 서명 키로 배포된 APK만 업데이트할 수 있습니다."
+            }
+        }
     }
 
     private fun verifyApk(file: File, info: UpdateInfo) {

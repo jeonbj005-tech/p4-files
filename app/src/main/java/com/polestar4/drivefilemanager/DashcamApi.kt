@@ -88,6 +88,8 @@ class DashcamApi {
 
     fun <T> withFileList(reason:String="file-list", block:()->T):T=sessionManager.withFileList(reason,block)
 
+    fun ensureFileListForUpload(reason:String="drive-upload-resume"):Boolean=sessionManager.ensureFileList(reason)
+
     fun acquirePlaybackSession():AutoCloseable=sessionManager.acquireFileList("video-playback")
 
     private fun fileListGet(path:String):String{
@@ -159,22 +161,71 @@ class DashcamApi {
         } finally { c.disconnect() }
     }
 
-    fun openStream(url:String,offset:Long=0):InputStream{
-        val c=connection(url).apply{readTimeout=120_000}
-        if(offset>0)c.setRequestProperty("Range","bytes=$offset-")
+    fun openStream(url:String,offset:Long=0,maxBytes:Long=Long.MAX_VALUE,trace:(String,String)->Unit={_,_->}):InputStream{
+        require(offset>=0)
+        require(maxBytes>0)
+        val bounded=maxBytes<Long.MAX_VALUE
+        require(!bounded||offset<=Long.MAX_VALUE-maxBytes+1) { "DVR 범위 위치가 너무 큽니다." }
+        trace("OPEN_START","offset=$offset maxBytes=${if(bounded)maxBytes else "all"}")
+        // A dead vehicle stream should enter the acknowledged-offset reconnect
+        // path promptly instead of leaving a transfer apparently frozen for 2 minutes.
+        val c=connection(url).apply{readTimeout=30_000}
+        if(offset>0||bounded){
+            val end=if(bounded)offset+maxBytes-1 else null
+            c.setRequestProperty("Range",if(end!=null)"bytes=$offset-$end" else "bytes=$offset-")
+        }
         try{
             val code=c.responseCode
-            if(code==403)throw IOException("DVR HTTP 403: 파일목록 모드가 해제되어 업로드를 중단했습니다.")
+            trace("OPEN_RESPONSE","http=$code contentLength=${c.getHeaderFieldLong("Content-Length",-1L)} contentRange=${c.getHeaderField("Content-Range").orEmpty()}")
+            if(code==403){
+                val body=runCatching{c.errorStream?.bufferedReader()?.use{it.readText()}.orEmpty()}.getOrDefault("")
+                trace("HTTP_FORBIDDEN","body=$body")
+                throw IOException("DVR HTTP 403: ${body.ifBlank{"DVR unavailable"}.take(240)}")
+            }
             if(code !in 200..299)throw IOException("DVR HTTP $code")
             val input=c.inputStream
-            if(offset>0){
-                if(code==206){
-                    val start=c.getHeaderField("Content-Range")?.substringAfter("bytes ")?.substringBefore('-')?.toLongOrNull()
-                    if(start!=offset)throw IOException("DVR 범위 응답이 업로드 위치와 다릅니다.")
-                }else skipFully(input,offset)
+            var skipped=0L
+            val parsedRange=if(code==206)c.getHeaderField("Content-Range")?.let{value->
+                Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)",RegexOption.IGNORE_CASE).matchEntire(value.trim())?.let{match->
+                    Triple(match.groupValues[1].toLongOrNull(),match.groupValues[2].toLongOrNull(),match.groupValues[3].toLongOrNull())
+                }
+            }else null
+            if(code==206){
+                val rangeStart=parsedRange?.first
+                val rangeEnd=parsedRange?.second
+                if(rangeStart!=offset||rangeEnd==null||rangeEnd<offset)throw IOException("DVR 범위 응답이 업로드 위치와 다릅니다.")
             }
-            return object:FilterInputStream(input){override fun close(){try{super.close()}finally{c.disconnect()}}}
-        }catch(e:Exception){c.disconnect();throw e}
+            if(offset>0&&code!=206){skipFully(input,offset);skipped=offset}
+            if(bounded&&code==206){
+                val end=parsedRange?.second?:throw IOException("DVR 범위 응답의 끝 위치를 확인할 수 없습니다.")
+                val requestedEnd=offset+maxBytes-1
+                val total=parsedRange.third
+                if(end<requestedEnd&&total!=null&&end+1<total)throw IOException("DVR 범위 응답이 요청한 길이보다 일찍 끝났습니다.")
+            }
+            val declaredLength=c.getHeaderFieldLong("Content-Length",-1L)
+            val rangeLength=parsedRange?.let{range->range.first?.let{start->range.second?.let{end->end-start+1}}}
+            val responseLength=when{
+                declaredLength>=0->(declaredLength-skipped).coerceAtLeast(0)
+                rangeLength!=null->rangeLength
+                else->-1L
+            }
+            val expectedLength=if(bounded&&responseLength>=0)minOf(responseLength,maxBytes) else if(bounded)maxBytes else responseLength
+            return object:FilterInputStream(input){
+                private var received=0L
+                private fun verifyEnd(){if(expectedLength>=0&&received<expectedLength){trace("UNEXPECTED_END","received=$received expected=$expectedLength");throw EOFException("DVR 응답이 Content-Length보다 짧습니다: $received/$expectedLength")}}
+                override fun read():Int{
+                    if(expectedLength>=0&&received>=expectedLength)return -1
+                    return try{val value=super.read();if(value<0)verifyEnd()else received++;value}catch(error:IOException){trace("READ_FAILED","received=$received expected=$expectedLength type=${error.javaClass.simpleName} message=${error.message.orEmpty()}");throw error}
+                }
+                override fun read(buffer:ByteArray,offset:Int,length:Int):Int{
+                    if(length==0)return 0
+                    if(expectedLength>=0&&received>=expectedLength)return -1
+                    val boundedLength=if(expectedLength>=0)minOf(length.toLong(),expectedLength-received).toInt()else length
+                    return try{val count=super.read(buffer,offset,boundedLength);if(count<0)verifyEnd()else received+=count;count}catch(error:IOException){trace("READ_FAILED","received=$received expected=$expectedLength type=${error.javaClass.simpleName} message=${error.message.orEmpty()}");throw error}
+                }
+                override fun close(){try{super.close()}finally{c.disconnect()}}
+            }
+        }catch(e:Exception){trace("OPEN_FAILED","type=${e.javaClass.simpleName} message=${e.message.orEmpty()}");c.disconnect();throw e}
     }
 
     private fun skipFully(input:InputStream,count:Long){var skipped=0L;while(skipped<count){val n=input.skip(count-skipped);if(n>0)skipped+=n else if(input.read()<0)throw EOFException("DVR 업로드 재개 위치를 찾을 수 없습니다.") else skipped++}}

@@ -80,6 +80,10 @@ class Device:
         return self.shell("cat", "/sdcard/p4-display-window.xml")
 
     def screenshot(self) -> bytes:
+        displays = self.shell("dumpsys", "SurfaceFlinger", "--display-id")
+        main_display = re.search(r"(?m)^Display\s+(\d+)\s+\(HWC display 0\)", displays)
+        if main_display:
+            return self.run("exec-out", "screencap", "-d", main_display.group(1), "-p", binary=True)  # type: ignore[return-value]
         return self.run("exec-out", "screencap", "-p", binary=True)  # type: ignore[return-value]
 
 
@@ -165,7 +169,7 @@ def main() -> int:
         "serial": args.serial,
         "package": PACKAGE,
         "appVersion": app_version.group(1) if app_version else None,
-        "reference": {"panelResolutionPx": "1920x1200", "aspectRatio": "16:10", "diagonalInches": 15.4, "realVehicleDpi": "unverified", "realVehicleAppWindow": "unverified"},
+        "reference": {"developmentResolutionPx": "1920x1080", "aspectRatio": "16:9", "realVehicleDpi": "unverified", "realVehicleAppWindow": "unverified"},
         "display": {
             "physicalSizePx": physical_size, "sizeOverridePx": size_override,
             "effectiveSizePx": effective_size,
@@ -192,7 +196,7 @@ def main() -> int:
         "baselineComparison": image_comparison(args.baseline, image, args.out_dir / "display-comparison.png") if args.baseline and args.baseline.is_file() else None,
         "checks": {
             "physicalResolutionRead": bool(wm_value(size_text, "Physical size")),
-            "physicalResolutionMatches1920x1200Reference": physical_size == "1920x1200",
+            "effectiveResolutionMatches1920x1080DevelopmentTarget": effective_size == "1920x1080",
             "wmDensityRead": bool(density_default),
             "appLogicalDensityRead": bool(metrics and metrics.get("densityDpi", 0) > 0),
             "screenshotMatchesEffectiveDisplay": effective_wh in ((width, height), (height, width)),
@@ -216,7 +220,7 @@ def main() -> int:
 - 기기: `{args.serial}` · 앱 `{report['appVersion'] or '확인 불가'}`
 - 스크린샷: `{width}×{height}` · `{image}`
 - 기준 이미지 비교: {comparison_summary}
-- 디스플레이: 물리 `{physical_size}`, 크기 오버라이드 `{size_override or '없음'}`; ADB 기본 밀도 `{density_default} dpi`, 밀도 오버라이드 `{density_override or '없음'}`, 앱 논리 밀도 `{report['display']['appLogicalDensityDpi']} dpi`
+- 디스플레이: 물리 `{physical_size}`, 크기 오버라이드 `{size_override or '없음'}`, 유효 개발 해상도 `{effective_size}` (목표 1920×1080); ADB 기본 밀도 `{density_default} dpi`, 밀도 오버라이드 `{density_override or '없음'}`, 앱 논리 밀도 `{report['display']['appLogicalDensityDpi']} dpi`
 - 앱 WindowMetrics: `{json.dumps(metrics, ensure_ascii=False) if metrics else 'logcat에서 찾지 못함'}`
 - 차량/와이드 레이아웃 선택: `{report['layout']['vehicleLayout']}` / `{report['layout']['wideLayout']}`
 - 호환성 제약: 호환 폭 `{compat_limit}` dp, 초과 `{report['compatibility']['widthLimitExceeded']}`, 대형 화면 지원 `{report['compatibility']['supportsLargeScreens']}`, 화면 크기 조절 `{report['compatibility']['resizeableForScreens']}`

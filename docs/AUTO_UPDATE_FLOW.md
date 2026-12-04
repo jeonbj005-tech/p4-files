@@ -3,30 +3,32 @@
 ## Current implementation
 
 ```text
-App start (5 s delay; at most once per 24 h) / Update button
+App start (5 s delay; at most once per 24 h) / fixed top `업데이트` menu
   → fixed HTTPS GitHub latest/update.json
   → validate package, increasing version, minimum SDK, exact versioned Release URL,
     APK size limit, and installed signer pin
   → resumable download into private app files/Updates/
   → verify exact size, APK SHA-256, archive package/version/minSdk/signer
-  → ACTION_OPEN_DOCUMENT → P4 Files update repository DocumentsProvider
-  → verify selected provider URI, size and SHA-256 again
-  → Android package installer (user approval required)
+  → publish the APK as a read-only document in P4 Files update repository
+  → verify the provider URI, size and SHA-256 again
+  → direct content URI handoff to Android package installer
+  → user opens the system install screen and approves installation
   → on return, confirm installed versionCode and signer
 ```
 
-The user can instead choose a document location or save a verified copy to public Download/USB. A completed save is reported as a save, not as a successful installation. The updater never requests silent installation.
+Automatic startup checks and downloads run in the background and place the verified APK in the virtual update folder; the user opens the installer from the ready prompt. When the user taps the fixed top `업데이트` menu, a new APK is checked, downloaded and registered in that folder, then the app opens Android's system installer. Android still requires explicit installation approval, and installation should be approved while safely parked. The user can instead choose a document location or save a verified copy to public Download/USB. A completed save is reported as a save, not as a successful installation. The updater never requests silent installation.
 
 ## Evidence labels
 
 - **[APK 정적 확인]** Source and manifest declare package `com.polestar4.drivefilemanager`, `minSdk 26`, `targetSdk 35`; the updater endpoint is hardcoded to the public `jeonbj005-tech/p4-files` Release.
 - **[APK 정적 확인]** v1.45 is versionCode 55 / versionName 1.45 and the artifact is signed with the same pinned certificate as the previously distributed build.
 - **[APK 정적 확인]** v1.46 is versionCode 56 / versionName 1.46 and the artifact is signed with the same pinned certificate as the previously distributed build.
+- **[APK 정적 확인]** v1.85 / versionCode 95 stores the verified APK under `files/Updates/`, publishes it through the read-only `UpdateDocumentsProvider`, verifies the content URI again, then passes that URI directly to the system installer. No extra Android manifest permission was added.
 - **[에뮬레이터 확인]** API 31 generic AVD installed/launched v1.45 without a crash; the Update button read the public latest manifest and reported v1.45 (55) as current.
 - **[에뮬레이터 확인]** API 31 AVD displayed the `P4 Files 업데이트 저장소` root, listed the private APK, passed the selected document through the app's size/SHA-256 check, opened Android's update confirmation, and installed versionCode 56. The source fixture used v1.46 code with temporary versionCode 55; the installed release APK was the signed v1.46 asset.
 - **[에뮬레이터 확인]** v1.44 parsed the expanded manifest and detected v1.45, but download failed with `ENOENT` under its app-specific Downloads path.
 - **[소스 정적 확인 + 에뮬레이터 재현]** v1.44 downloaded into `Downloads/P4-Files-v1.45.apk`, then copied that same file onto itself with overwrite enabled. v1.45 stores the verified APK under `Updates/`, removing the source/destination collision.
-- **[미검증]** Vehicle access to GitHub, Range resume behavior through the car network, source-install AppOp, package-installer policy, and install result on Polestar 4.
+- **[미검증]** Direct URI handoff from this provider to Polestar 4's package installer, vehicle access to GitHub, Range resume behavior through the car network, source-install AppOp, package-installer policy, and install result on Polestar 4. Automatic checking/downloading and opening the installer after a user taps `업데이트` are implemented; unattended installation is not supported.
 - **[제한]** v1.44 cannot receive the fix through its own updater; the first v1.45 install from v1.44 may require direct GitHub APK installation or USB sideload. Later updates use the new flow.
 
 ## Permission review
@@ -74,7 +76,8 @@ No `uses-permission` for `MANAGE_DOCUMENTS` was added. The provider declares it 
 | v1.44 to v1.45 with same signer | v1.44 detects the update; its download fails from same-path overwrite (reproduced) | Failed on API 31 AVD |
 | v1.45 latest-version check | Shows v1.45 (55) as current | Passed on API 31 AVD |
 | v1.46 provider root and APK listing | DocumentsUI lists P4 Files update root and stored APK | Passed on API 31 AVD |
-| v1.46 selected APK through installer | System update confirmation opens; user accepts; PackageManager reports versionCode 56 | Passed on API 31 AVD |
+| v1.46 selected APK through installer | System update confirmation opens; user accepts; PackageManager reports versionCode 56 | Passed on API 31 AVD using the prior picker/grant flow |
+| v1.85 direct provider URI handoff | System confirmation opens with no document picker; user approval and installed signer/version are verified | Not run; Polestar 4 confirmation required |
 | Wrong package/version/minimum API | Reject before install | Not run |
 | Wrong APK SHA/size/certificate | Reject and remove invalid partial | Not run |
 | Interrupted download with valid Range response | Resume and verify complete APK | Not run |
@@ -90,5 +93,6 @@ No `uses-permission` for `MANAGE_DOCUMENTS` was added. The provider declares it 
 - GitHub must remain publicly reachable from the car, and the Release must contain matching `update.json` and versioned APK assets.
 - A same-signer APK can still be blocked by Android Automotive policy or unknown-source restrictions.
 - App-specific APK storage may be cleared if the app is uninstalled; public Download/USB is the durable fallback.
-- The `ACTION_INSTALL_PACKAGE` handoff from a user-selected DocumentsProvider URI, and Drive/USB interactions, need in-car verification.
+- The direct `ACTION_INSTALL_PACKAGE` handoff from a DocumentsProvider URI, and Drive/USB interactions, need in-car verification.
 - Existing v1.44 installs need a one-time sideload to get past its same-path copy bug; v1.45 cannot repair the downloader in an app version that has not yet been installed.
+- The public latest Release is v1.56 / versionCode 66 while this local working build is v1.94 / versionCode 104. The update screen reports when GitHub's public version is lower than the installed version instead of calling it "latest". OTA delivery requires a newer published manifest/APK signed with the same certificate as the installed vehicle app; the public release signing key is not present in this workspace. Android installation still requires user approval.

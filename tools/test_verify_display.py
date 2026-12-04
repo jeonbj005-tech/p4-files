@@ -5,8 +5,8 @@ from tools.verify_display import has_vertical_overflow, latest_metrics, screensh
 
 class DisplayVerifierTest(unittest.TestCase):
     def test_parses_physical_and_override_values(self):
-        self.assertEqual(wm_value("Physical size: 1920x1200\nOverride size: 1280x800", "Physical size"), "1920x1200")
-        self.assertEqual(wm_value("Physical size: 1920x1200", "Override size"), None)
+        self.assertEqual(wm_value("Physical size: 1920x1080\nOverride size: 1280x720", "Physical size"), "1920x1080")
+        self.assertEqual(wm_value("Physical size: 1920x1080", "Override size"), None)
 
     def test_reads_latest_runtime_metrics(self):
         log = 'I/P4DisplayMetrics: {"windowWidthDp":1200}\nI/P4DisplayMetrics: {"windowWidthDp":700}'
@@ -18,8 +18,8 @@ class DisplayVerifierTest(unittest.TestCase):
         self.assertEqual([node["text"] for node in visible_clipping(xml, 100, 100)], ["cut"])
 
     def test_reads_png_dimensions(self):
-        png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (1920).to_bytes(4, "big") + (1200).to_bytes(4, "big")
-        self.assertEqual(screenshot_size(png), (1920, 1200))
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + (1920).to_bytes(4, "big") + (1080).to_bytes(4, "big")
+        self.assertEqual(screenshot_size(png), (1920, 1080))
 
     def test_ignores_rounding_but_detects_vertical_overflow(self):
         self.assertFalse(has_vertical_overflow(828, 824, 1))

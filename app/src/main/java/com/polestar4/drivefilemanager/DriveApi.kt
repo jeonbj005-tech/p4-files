@@ -11,21 +11,17 @@ import java.time.Instant
 
 class DriveApi(private val ctx: Context) {
     companion object {
-        const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
         const val VEHICLE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        const val DIAGNOSTICS_FOLDER = "P4 Files Diagnostics"
         private const val SCOPE_VERSION = 3
-        private const val UPLOAD_CHUNK_SIZE = 8 * 1024 * 1024
+        private const val MAX_DVR_NO_PROGRESS_RECONNECTS = 4
     }
     data class DriveFile(val id:String,val name:String,val mime:String,val size:Long,val modified:Long=0L) {
         val folder get() = mime == "application/vnd.google-apps.folder"
     }
     private val prefs=ctx.getSharedPreferences("drive_v2",0)
-    val connected get() = prefs.getInt("scope_version",0)==SCOPE_VERSION &&
-        if(vehicleMode) !prefs.getString("refresh",null).isNullOrBlank()
-        else prefs.contains("access") && prefs.getLong("expiry",0)>System.currentTimeMillis()+60000
-    val hasCachedAccessToken get() = !prefs.getString("access",null).isNullOrBlank()
+    val connected get() = prefs.getInt("scope_version",0)==SCOPE_VERSION && vehicleMode && !prefs.getString("refresh",null).isNullOrBlank()
     val vehicleMode get() = prefs.getString("auth_mode","")=="VEHICLE_DEVICE_CODE"
-    fun acceptAccessToken(value:String,scope:String=DRIVE_SCOPE){prefs.edit().putString("access",value).putLong("expiry",System.currentTimeMillis()+50*60*1000).putInt("scope_version",SCOPE_VERSION).putString("granted_scope",scope).putString("auth_mode","PLAY_SERVICES").remove("refresh").commit()}
     fun acceptVehicleTokens(access:String,refresh:String,expiresIn:Long,scope:String){
         if(access.isBlank()||refresh.isBlank())throw AuthFailure("TOKEN_REFRESH_UNAVAILABLE","Google이 장기 연결 토큰을 주지 않았습니다. Drive를 다시 연결하세요.")
         prefs.edit().putString("access",access).putString("refresh",refresh).putLong("expiry",System.currentTimeMillis()+expiresIn*1000).putInt("scope_version",SCOPE_VERSION).putString("granted_scope",scope).putString("auth_mode","VEHICLE_DEVICE_CODE").commit()
@@ -96,6 +92,19 @@ class DriveApi(private val ctx: Context) {
             page=j.optString("nextPageToken")
         }while(page.isNotEmpty());return result
     }
+    private fun findDiagnosticsFolder(create:Boolean=false):String?{
+        val folder=listFolder("root").firstOrNull{it.folder&&it.name==DIAGNOSTICS_FOLDER}
+        return folder?.id?:if(create)createFolder(DIAGNOSTICS_FOLDER,"root")else null
+    }
+    fun uploadDiagnosticLog(file:File,device:String):String{
+        if(!file.isFile||file.length()<=0)throw IOException("진단 로그 파일이 비어 있습니다.")
+        val folder=findDiagnosticsFolder(create=true)?:throw IOException("Drive 진단 로그 폴더를 만들 수 없습니다.")
+        return uploadResumableFrom(
+            {offset->FileInputStream(file).apply{skipFully(this,offset)}},
+            file.name,"text/plain",folder,file.length(),"",{}, {},
+            traceId="diagnostic-${device.take(12)}-${System.currentTimeMillis()}"
+        )
+    }
     fun createFolder(name:String,parent:String):String {
         val c=request("https://www.googleapis.com/drive/v3/files","POST")
         try{c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.outputStream.use{it.write(JSONObject().put("name",name).put("mimeType","application/vnd.google-apps.folder").put("parents",JSONArray().put(parent)).toString().toByteArray())};return check(response(c)).getString("id")}finally{c.disconnect()}
@@ -105,36 +114,7 @@ class DriveApi(private val ctx: Context) {
         val c=request("https://www.googleapis.com/drive/v3/files?q=${Uri.encode(q)}&pageSize=100&orderBy=modifiedTime%20desc&fields=files(id,name,mimeType,size,modifiedTime)")
         val j=try{check(response(c))}finally{c.disconnect()};val a=j.optJSONArray("files")?:JSONArray();return (0 until a.length()).map{driveFile(a.getJSONObject(it))}
     }
-    fun findWakeStatusFile():DriveFile?=latestWakeStatusFile(search(WAKE_STATUS_FILE_NAME))
-    fun readTextFile(id:String):String{
-        val c=request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media")
-        return try{if(c.responseCode !in 200..299){check(response(c));throw IOException("파일 읽기 실패")};c.inputStream.bufferedReader(Charsets.UTF_8).use{it.readText()}}finally{c.disconnect()}
-    }
-    fun publishWakeStatus(content:String,savedId:String?):String{
-        val existingId=savedId?.takeIf{it.isNotBlank()}?:findWakeStatusFile()?.id
-        if(existingId!=null)try{return writeSmallJson(existingId,content)}catch(e:AuthFailure){
-            if(!isStaleWakeStatusFailure(e.reason))throw e
-            val replacement=findWakeStatusFile()?.id
-            if(replacement!=null&&replacement!=existingId)try{return writeSmallJson(replacement,content)}catch(retry:AuthFailure){if(!isStaleWakeStatusFailure(retry.reason))throw retry}
-        }
-        return writeSmallJson(null,content)
-    }
-    private fun writeSmallJson(id:String?,content:String):String{
-        val bytes=content.toByteArray(Charsets.UTF_8)
-        if(id!=null){
-            val c=request("https://www.googleapis.com/upload/drive/v3/files/${Uri.encode(id)}?uploadType=media&fields=id","PATCH")
-            try{c.doOutput=true;c.setFixedLengthStreamingMode(bytes.size);c.setRequestProperty("Content-Type","application/json; charset=utf-8");c.outputStream.use{it.write(bytes)};return check(response(c)).getString("id")}finally{c.disconnect()}
-        }
-        val boundary="p4files_${System.currentTimeMillis()}"
-        val metadata=JSONObject().put("name",WAKE_STATUS_FILE_NAME).put("mimeType","application/json").put("parents",JSONArray().put("root"))
-        val body=buildString{
-            append("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
-            append(metadata.toString()).append("\r\n--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n")
-            append(content).append("\r\n--$boundary--")
-        }.toByteArray(Charsets.UTF_8)
-        val c=request("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id","POST")
-        try{c.doOutput=true;c.setFixedLengthStreamingMode(body.size);c.setRequestProperty("Content-Type","multipart/related; boundary=$boundary");c.outputStream.use{it.write(body)};return check(response(c)).getString("id")}finally{c.disconnect()}
-    }
+    fun mediaUrl(id:String)="https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media"
     fun getFile(id:String):DriveFile{val c=request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?fields=id,name,mimeType,size,modifiedTime");return try{driveFile(check(response(c)))}finally{c.disconnect()}}
     fun rename(id:String,name:String){patch(id,JSONObject().put("name",name))}
     fun trash(id:String){patch(id,JSONObject().put("trashed",true))}
@@ -159,57 +139,158 @@ class DriveApi(private val ctx: Context) {
     }
     private fun uploadFailure(stage:String,error:IOException):IOException =
         if(error is AuthFailure)error else IOException("$stage: ${error.message?:error.javaClass.simpleName}",error)
-    fun uploadResumableFrom(openSource:(Long)->InputStream?,name:String,mime:String,parent:String,length:Long,savedSession:String,onSession:(String)->Unit,progress:(Long)->Unit){
+    private fun permanentDvrSourceFailure(error:IOException):Boolean{
+        val message=error.message.orEmpty()
+        if(listOf("DVR unavailable","file-list mode","NO_FILE_LIST_MODE","파일목록 모드").any{message.contains(it,true)})return false
+        val code=Regex("DVR HTTP (\\d{3})",RegexOption.IGNORE_CASE).find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return code in 400..499&&code !in setOf(408,429)
+    }
+    private fun dvrModeRecoveryFailure(error:IOException):Boolean{
+        val message=error.message.orEmpty()
+        return message.contains("DVR HTTP 403",true)&&listOf("DVR unavailable","file-list mode","NO_FILE_LIST_MODE","파일목록 모드").any{message.contains(it,true)}
+    }
+    private fun waitBeforeDvrReconnect(){
+        try{Thread.sleep(DVR_RECONNECT_DELAY_MS)}catch(error:InterruptedException){
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("DVR 재연결 대기 중 전송이 중단되었습니다.").also{it.initCause(error)}
+        }
+    }
+    fun uploadResumableFrom(openSource:(Long)->InputStream?,name:String,mime:String,parent:String,length:Long,savedSession:String,onSession:(String)->Unit,progress:(Long)->Unit,onRate:(TransferRateStage,Long)->Unit={_,_->},traceId:String="",onPhase:(String)->Unit={},sourceWindowBytes:Long=Long.MAX_VALUE,recoverSourceMode:(IOException)->Boolean={false}):String{
+        require(sourceWindowBytes>0)
         val knownLength=length>0
         var session=savedSession;var offset=0L
+        fun phase(value:String){runCatching{onPhase(value)}}
+        TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","START",traceId,"bytes=$length knownLength=$knownLength resumed=${session.isNotBlank()} mime=$mime")
         if(session.isNotBlank()){
+            phase("Drive 이어받기 확인 중")
             val probe=request(session,"PUT")
             try{probe.doOutput=true;probe.setFixedLengthStreamingMode(0);probe.setRequestProperty("Content-Range","bytes */${if(knownLength)length else "*"}");val code=try{probe.responseCode}catch(e:IOException){throw uploadFailure("Drive 업로드 재개 확인",e)}
-                if(code==308)offset=uploadedOffset(probe)
-                else if(code in 200..299){progress(if(knownLength)length else uploadedOffset(probe));return}
-                else if(code==404){session="";offset=0}else try{check(response(probe))}catch(e:IOException){throw uploadFailure("Google Drive 재개 응답 읽기",e)}
+                if(code==308){offset=uploadedOffset(probe);TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","RESUME_ACK",traceId,"http=$code acknowledged=$offset")}
+                else if(code in 200..299){val completed=check(response(probe)).optString("id");if(completed.isBlank())throw IOException("Drive 업로드 완료 응답에 파일 ID가 없습니다.");progress(if(knownLength)length else uploadedOffset(probe));TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","RESUME_ALREADY_COMPLETE",traceId,"http=$code bytes=$length");return completed}
+                else if(code==404){TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","SESSION_EXPIRED",traceId,"http=$code restarting session");session="";offset=0}else try{TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","RESUME_FAILED",traceId,"http=$code");check(response(probe))}catch(e:IOException){throw uploadFailure("Google Drive 재개 응답 읽기",e)}
             }finally{probe.disconnect()}
         }
         if(session.isBlank()){
+            phase("Drive 업로드 세션 준비 중")
             val init=request("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable","POST")
-            session=try{try{init.doOutput=true;init.setRequestProperty("Content-Type","application/json");init.setRequestProperty("X-Upload-Content-Type",mime);if(knownLength)init.setRequestProperty("X-Upload-Content-Length",length.toString());init.outputStream.use{it.write(JSONObject().put("name",name).put("parents",JSONArray().put(parent)).toString().toByteArray())};if(init.responseCode !in 200..299)check(response(init));init.getHeaderField("Location")?:throw IOException("업로드 세션 생성 실패")}catch(e:IOException){throw uploadFailure("Google Drive 업로드 세션 생성",e)}}finally{init.disconnect()}
+            session=try{try{init.doOutput=true;init.setRequestProperty("Content-Type","application/json");init.setRequestProperty("X-Upload-Content-Type",mime);if(knownLength)init.setRequestProperty("X-Upload-Content-Length",length.toString());val metadata=JSONObject().put("name",name).put("parents",JSONArray().put(parent));init.outputStream.use{it.write(metadata.toString().toByteArray())};val code=init.responseCode;if(code !in 200..299){TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","SESSION_CREATE_FAILED",traceId,"http=$code");check(response(init))};val location=init.getHeaderField("Location")?:throw IOException("업로드 세션 생성 실패");TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","SESSION_CREATED",traceId,"http=$code bytes=$length");location}catch(e:IOException){throw uploadFailure("Google Drive 업로드 세션 생성",e)}}finally{init.disconnect()}
             onSession(session)
         }
         if(knownLength&&offset>length)throw IOException("Drive 업로드 위치가 파일 크기를 초과했습니다.")
-        val input=try{openSource(offset)}catch(e:IOException){throw uploadFailure("차량 DVR 원본 연결",e)}?:throw IOException("파일을 열 수 없습니다.")
-        input.use{raw->val stream=PushbackInputStream(raw,1);progress(offset);val chunk=ByteArray(UPLOAD_CHUNK_SIZE)
+        progress(offset)
+        val chunk=ByteArray(DRIVE_UPLOAD_CHUNK_SIZE)
+        var source:PushbackInputStream?=null
+        var sourceWindowStart=0L
+        var sourceWindowEnd=Long.MAX_VALUE
+        var noProgressReconnects=0
+        try{
             while(true){
-                val wanted=if(knownLength)minOf(chunk.size.toLong(),length-offset).toInt() else chunk.size
+                if(source==null){
+                    sourceWindowStart=offset
+                    val candidateEnd=if(sourceWindowBytes==Long.MAX_VALUE||offset>Long.MAX_VALUE-sourceWindowBytes)Long.MAX_VALUE else offset+sourceWindowBytes
+                    sourceWindowEnd=if(knownLength)minOf(length,candidateEnd)else candidateEnd
+                }
+                var wantedLong=if(knownLength)minOf(chunk.size.toLong(),length-offset)else chunk.size.toLong()
+                if(sourceWindowBytes<Long.MAX_VALUE)wantedLong=minOf(wantedLong,(sourceWindowEnd-offset).coerceAtLeast(0))
+                val wanted=wantedLong.toInt()
                 if(wanted==0)throw IOException("Drive 업로드가 완료되지 않았습니다.")
-                var count=0
-                while(count<wanted){val n=try{stream.read(chunk,count,wanted-count)}catch(e:IOException){throw uploadFailure("차량 DVR 원본 읽기",e)};if(n<0)break;count+=n}
-                if(count==0)throw EOFException(if(knownLength)"예상보다 파일이 짧습니다." else "빈 파일은 업로드할 수 없습니다.")
-                if(knownLength&&count<wanted)throw EOFException("예상보다 파일이 짧습니다.")
-                val last=if(knownLength)offset+count==length else if(count<wanted)true else {val next=try{stream.read()}catch(e:IOException){throw uploadFailure("차량 DVR 원본 읽기",e)};if(next<0)true else{stream.unread(next);false}}
+                if(source==null){
+                    phase(if(sourceWindowBytes<Long.MAX_VALUE)"DVR 원본 범위 연결 중" else "DVR 원본 연결 중")
+                    source=try{
+                        val opened=openSource(offset)?:throw IOException("DVR 원본 스트림을 열 수 없습니다.")
+                        TransferDiagnostics.event(ctx,"DVR_STREAM","SOURCE_OPENED",traceId,"offset=$offset windowStart=$sourceWindowStart windowEnd=${if(sourceWindowBytes<Long.MAX_VALUE)sourceWindowEnd else "unbounded"}")
+                        PushbackInputStream(opened,1)
+                    }catch(error:IOException){
+                        TransferDiagnostics.event(ctx,"DVR_STREAM","SOURCE_OPEN_FAILED",traceId,"offset=$offset noProgressReconnects=$noProgressReconnects type=${error.javaClass.simpleName} message=${error.message.orEmpty()}")
+                        if(dvrModeRecoveryFailure(error)&&noProgressReconnects<MAX_DVR_NO_PROGRESS_RECONNECTS){
+                            val recovered=try{recoverSourceMode(error)}catch(recoveryError:Exception){
+                                TransferDiagnostics.event(ctx,"DVR_STREAM","MODE_REENTRY_FAILED",traceId,"offset=$offset type=${recoveryError.javaClass.simpleName} message=${recoveryError.message.orEmpty()}")
+                                false
+                            }
+                            if(recovered){
+                                noProgressReconnects++
+                                TransferDiagnostics.event(ctx,"DVR_STREAM","MODE_REENTRY_SUCCESS",traceId,"offset=$offset attempt=$noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS")
+                                phase("DVR 파일목록 모드 복구 · $noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS")
+                                waitBeforeDvrReconnect()
+                                continue
+                            }
+                        }
+                        if(permanentDvrSourceFailure(error)||noProgressReconnects>=MAX_DVR_NO_PROGRESS_RECONNECTS)throw uploadFailure("차량 DVR 원본 연결",error)
+                        noProgressReconnects++
+                        phase("DVR 재연결 대기 중 · $noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS")
+                        waitBeforeDvrReconnect()
+                        continue
+                    }
+                }
+                val stream=source?:continue
+                phase("차량 DVR에서 읽는 중")
+                val sourceChunk=readDvrChunk(stream,chunk,wanted){bytes->onRate(TransferRateStage.DVR_READ,bytes.toLong())}
+                val count=sourceChunk.bytesRead;var sourceEof=sourceChunk.reachedEof;var sourceFailure=sourceChunk.failure
+                if(knownLength&&sourceEof&&count<wanted&&sourceFailure==null)sourceFailure=knownLengthReadFailure(count,wanted)
+                if(sourceFailure!=null)TransferDiagnostics.event(ctx,"DVR_STREAM","READ_FAILED",traceId,"offset=$offset bytesInChunk=$count type=${sourceFailure.javaClass.simpleName} message=${sourceFailure.message.orEmpty()}")
+                if(count>0)TransferDiagnostics.event(ctx,"DVR_STREAM","CHUNK_READ",traceId,"offset=$offset bytes=$count eof=$sourceEof")
+                if(count==0){
+                    val failure=sourceFailure?:EOFException(if(knownLength)"DVR 원본이 이어받기 위치에서 끝났습니다." else "빈 파일은 업로드할 수 없습니다.")
+                    runCatching{stream.close()};source=null
+                    if(permanentDvrSourceFailure(failure)||noProgressReconnects>=MAX_DVR_NO_PROGRESS_RECONNECTS)throw uploadFailure("차량 DVR 원본 읽기",failure)
+                    noProgressReconnects++
+                    TransferDiagnostics.event(ctx,"DVR_STREAM","RECONNECT_SCHEDULED",traceId,"offset=$offset acknowledgedOffset=$offset attempt=$noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS delayMs=$DVR_RECONNECT_DELAY_MS message=${failure.message.orEmpty()}")
+                    phase("DVR 재연결 대기 중 · $noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS")
+                    waitBeforeDvrReconnect()
+                    continue
+                }
+                if(!knownLength&&sourceFailure==null&&count==wanted){
+                    try{val next=stream.read();if(next<0)sourceEof=true else stream.unread(next)}catch(e:IOException){sourceFailure=e}
+                }
+                val uploadCount=if(sourceFailure==null)count else resumableUploadPrefixLength(count,false)
+                if(uploadCount==0){
+                    val failure=sourceFailure?:EOFException("Drive 청크 경계보다 적은 데이터만 읽었습니다.")
+                    runCatching{stream.close()};source=null
+                    if(permanentDvrSourceFailure(failure)||noProgressReconnects>=MAX_DVR_NO_PROGRESS_RECONNECTS)throw uploadFailure("차량 DVR 원본 읽기",failure)
+                    noProgressReconnects++
+                    TransferDiagnostics.event(ctx,"DVR_STREAM","RECONNECT_SCHEDULED",traceId,"offset=$offset acknowledgedOffset=$offset bytesInChunk=$count attempt=$noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS delayMs=$DVR_RECONNECT_DELAY_MS message=${failure.message.orEmpty()}")
+                    phase("DVR 재연결 대기 중 · $noProgressReconnects/$MAX_DVR_NO_PROGRESS_RECONNECTS")
+                    waitBeforeDvrReconnect()
+                    continue
+                }
+                val last=if(knownLength)offset+uploadCount==length else sourceFailure==null&&sourceEof
                 var accepted=0;var noProgress=0
-                while(accepted<count){
-                    val start=offset+accepted;val end=offset+count-1;val c=request(session,"PUT")
+                while(accepted<uploadCount){
+                    phase("Google Drive에 전송 중")
+                    val start=offset+accepted;val end=offset+uploadCount-1;val c=request(session,"PUT")
                     try{
                         c.readTimeout=180_000
-                        c.doOutput=true;c.setFixedLengthStreamingMode(count-accepted);c.setRequestProperty("Content-Type",mime);c.setRequestProperty("Content-Range",driveUploadContentRange(start,end+1,length,last))
-                        try{c.outputStream.use{it.write(chunk,accepted,count-accepted)}}catch(e:IOException){throw uploadFailure("Google Drive 청크 전송",e)}
+                        c.doOutput=true;c.setFixedLengthStreamingMode(uploadCount-accepted);c.setRequestProperty("Content-Type",mime);c.setRequestProperty("Content-Range",driveUploadContentRange(start,end+1,length,last))
+                        try{c.outputStream.use{output->var written=0;while(written<uploadCount-accepted){val count=minOf(256*1024,uploadCount-accepted-written);output.write(chunk,accepted+written,count);written+=count;onRate(TransferRateStage.DRIVE_WRITE,count.toLong())}}}catch(e:IOException){throw uploadFailure("Google Drive 청크 전송",e)}
+                        phase("Google Drive 응답 대기 중")
                         val code=try{c.responseCode}catch(e:IOException){throw uploadFailure("Google Drive 응답 수신",e)}
-                        if(code==308){val next=uploadedOffset(c);when(uploadChunkProgress(next,start,offset+count)){
+                        if(code==308){val next=uploadedOffset(c);TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","CHUNK_ACK",traceId,"http=$code start=$start end=${offset+uploadCount-1} acknowledged=$next");when(uploadChunkProgress(next,start,offset+uploadCount)){
                             ChunkProgress.NONE->{if(++noProgress>2)throw IOException("Drive 업로드 위치가 진행되지 않았습니다.")}
-                            ChunkProgress.ADVANCED->{accepted=(next-offset).toInt();noProgress=0;progress(next)}
+                            ChunkProgress.ADVANCED->{accepted=(next-offset).toInt();noProgress=0;noProgressReconnects=0;progress(next)}
                         }}
-                        else if(code in 200..299){if(!last)throw IOException("Drive가 파일 끝보다 먼저 업로드를 완료했습니다.");progress(if(knownLength)length else offset+count);return}
-                        else try{check(response(c))}catch(e:IOException){throw uploadFailure("Google Drive 응답 읽기",e)}
+                        else if(code in 200..299){if(!last)throw IOException("Drive가 파일 끝보다 먼저 업로드를 완료했습니다.");val uploadedId=check(response(c)).optString("id");if(uploadedId.isBlank())throw IOException("Drive 업로드 완료 응답에 파일 ID가 없습니다.");progress(if(knownLength)length else offset+uploadCount);TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","COMPLETE",traceId,"http=$code bytes=${if(knownLength)length else offset+uploadCount}");return uploadedId}
+                        else try{TransferDiagnostics.event(ctx,"DRIVE_UPLOAD","CHUNK_FAILED",traceId,"http=$code start=$start bytes=${uploadCount-accepted}");check(response(c))}catch(e:IOException){throw uploadFailure("Google Drive 응답 읽기",e)}
                     }finally{c.disconnect()}
                 }
-                offset+=count
+                offset+=uploadCount
+                sourceFailure?.let{failure->
+                    TransferDiagnostics.event(ctx,"DVR_STREAM","RECONNECT_SCHEDULED",traceId,"offset=$offset acknowledgedOffset=$offset bytesInChunk=$count type=${failure.javaClass.simpleName} message=${failure.message.orEmpty()}")
+                    runCatching{stream.close()};source=null;noProgressReconnects=0
+                    phase("DVR 재연결 중 · ${offset*100/length.coerceAtLeast(1)}% 이어받기")
+                    waitBeforeDvrReconnect()
+                }
+                if(sourceFailure==null&&sourceWindowBytes<Long.MAX_VALUE&&offset>=sourceWindowEnd){
+                    TransferDiagnostics.event(ctx,"DVR_STREAM","RANGE_WINDOW_COMPLETE",traceId,"start=$sourceWindowStart end=$sourceWindowEnd acknowledged=$offset")
+                    runCatching{source?.close()};source=null
+                    phase("DVR 다음 범위 준비 중 · ${offset*100/length.coerceAtLeast(1)}%")
+                }
                 if(last)throw IOException("Drive가 최종 업로드 청크를 완료하지 않았습니다.")
             }
-        }
+        }finally{runCatching{source?.close()}}
     }
     private fun uploadedOffset(c:HttpURLConnection)=driveAcknowledgedOffset(c.getHeaderField("Range"))
     private fun skipFully(input:InputStream,count:Long){var skipped=0L;while(skipped<count){val n=input.skip(count-skipped);if(n>0)skipped+=n else if(input.read()<0)throw EOFException("업로드 재개 위치를 찾을 수 없습니다.") else skipped++}}
-    fun download(id:String,output:OutputStream,progress:(Long)->Unit){val c=request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media");try{if(c.responseCode !in 200..299){check(response(c));throw IOException("다운로드 실패")};c.inputStream.use{copy(it,output,progress)}}finally{c.disconnect()}}
+    fun download(id:String,output:OutputStream,progress:(Long)->Unit){val c=request(mediaUrl(id));try{if(c.responseCode !in 200..299){check(response(c));throw IOException("다운로드 실패")};c.inputStream.use{copy(it,output,progress)}}finally{c.disconnect()}}
     fun downloadResumable(id:String,file:File,progress:(Long)->Unit){var offset=if(file.exists())file.length() else 0L;val c=request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media");if(offset>0)c.setRequestProperty("Range","bytes=$offset-");try{val code=c.responseCode;if(code !in 200..299){check(response(c));throw IOException("다운로드 실패")};val append=code==206&&offset>0;if(!append)offset=0;FileOutputStream(file,append).use{out->c.inputStream.use{input->val buffer=ByteArray(256*1024);var total=offset;while(true){val n=input.read(buffer);if(n<0)break;out.write(buffer,0,n);total+=n;progress(total)}}}}finally{c.disconnect()}}
     private fun copy(input:InputStream,output:OutputStream,progress:(Long)->Unit){val buffer=ByteArray(256*1024);var total=0L;var last=0L;while(true){val n=input.read(buffer);if(n<0)break;output.write(buffer,0,n);total+=n;if(System.currentTimeMillis()-last>300){progress(total);last=System.currentTimeMillis()}};progress(total)}
 }

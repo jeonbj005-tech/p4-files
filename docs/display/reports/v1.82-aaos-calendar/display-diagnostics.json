@@ -1,0 +1,67 @@
+{
+  "capturedAt": "2026-11-18T15:34:15+00:00",
+  "serial": "emulator-5556",
+  "package": "com.polestar4.drivefilemanager",
+  "appVersion": "1.82",
+  "reference": {
+    "developmentResolutionPx": "1920x1080",
+    "aspectRatio": "16:9",
+    "realVehicleDpi": "unverified",
+    "realVehicleAppWindow": "unverified"
+  },
+  "display": {
+    "physicalSizePx": "1920x1080",
+    "sizeOverridePx": null,
+    "effectiveSizePx": "1920x1080",
+    "wmBaseDensityDpi": "160",
+    "wmDensityOverrideDpi": null,
+    "effectiveWmDensityDpi": "160",
+    "appLogicalDensityDpi": null,
+    "orientation": null
+  },
+  "screenshot": {
+    "path": "docs\\display\\reports\\v1.82-aaos-calendar\\display-current.png",
+    "widthPx": 1920,
+    "heightPx": 1080
+  },
+  "appWindowMetrics": null,
+  "systemDisplayDumpAvailable": true,
+  "windowDumpAvailable": true,
+  "compatibility": {
+    "supportsLargeScreens": null,
+    "resizeableForScreens": null,
+    "compatibleWidthLimitDp": null,
+    "largestWidthLimitDp": null,
+    "widthLimitExceeded": null,
+    "systemDumpSignals": [],
+    "exactRuntimeScalingState": "unavailable from public app API"
+  },
+  "accessibility": {
+    "visibleNodeCount": 5,
+    "clippedVisibleNodes": []
+  },
+  "layout": {
+    "automotiveFeature": null,
+    "vehicleLayout": null,
+    "wideLayout": null,
+    "bodyScrollOverflow": false,
+    "bodyScrollRangePx": null,
+    "bodyScrollExtentPx": null,
+    "bodyScrollViewportDp": null
+  },
+  "knownAvdDvrErrorDismissed": false,
+  "baselineComparison": null,
+  "checks": {
+    "physicalResolutionRead": true,
+    "effectiveResolutionMatches1920x1080DevelopmentTarget": true,
+    "wmDensityRead": true,
+    "appLogicalDensityRead": false,
+    "screenshotMatchesEffectiveDisplay": true,
+    "appWindowMetricsRead": false,
+    "contentAreaMeasured": false,
+    "vehicleLayoutSelected": false,
+    "compatibilityConstraintsMeasured": false,
+    "noVisibleNodeClipping": true,
+    "verticalScrollViewportAtLeast48dpWhenNeeded": true
+  }
+}

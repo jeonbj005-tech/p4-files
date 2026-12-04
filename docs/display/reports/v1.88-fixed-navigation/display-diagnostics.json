@@ -1,0 +1,49 @@
+{
+  "versionName": "1.88",
+  "versionCode": 98,
+  "status": "AVD 확인",
+  "avd": "P4Polestar4FHD1920x1080_API34",
+  "serial": "emulator-5554",
+  "apiLevel": 34,
+  "automotiveFeature": true,
+  "physicalDisplayPx": {
+    "width": 1920,
+    "height": 1080
+  },
+  "adbDisplayOverride": null,
+  "adbDensityDpi": 160,
+  "appWindowPx": {
+    "width": 1920,
+    "height": 984
+  },
+  "systemInsetsPx": {
+    "top": 76,
+    "bottom": 96,
+    "left": 0,
+    "right": 0
+  },
+  "appContentPx": {
+    "width": 1852,
+    "height": 866
+  },
+  "resourceDensityDpi": 229,
+  "vehicleLayout": true,
+  "wideLayout": true,
+  "mainNavigationRows": 2,
+  "mainNavigationItemCount": 10,
+  "mainNavigationItems": [
+    "홈",
+    "대시캠",
+    "Drive",
+    "저장소",
+    "전송",
+    "다운로드",
+    "즐겨찾기",
+    "최근",
+    "진단",
+    "업데이트"
+  ],
+  "screenshot": "aaos-screen.png",
+  "realVehicleStatus": "미검증",
+  "transferStatus": "AVD에 실차 DVR 없음; 미실행"
+}

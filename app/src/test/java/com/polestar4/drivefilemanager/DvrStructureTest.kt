@@ -71,13 +71,6 @@ class DvrStructureTest {
         assertEquals(1000, result.size)
     }
 
-    @Test fun wakeStatusSelectsNewestExactMatch() {
-        val older = DriveApi.DriveFile("old", WAKE_STATUS_FILE_NAME, "application/json", 200, 10)
-        val newest = DriveApi.DriveFile("new", WAKE_STATUS_FILE_NAME, "application/json", 200, 20)
-        val unrelated = DriveApi.DriveFile("other", "P4FilesWakeStatus.json.old", "application/json", 200, 30)
-        assertEquals("new", latestWakeStatusFile(listOf(older, newest, unrelated))?.id)
-    }
-
     @Test fun sessionManagerSerializesAndRecordsExplicitReason() {
         var inFileList = false
         val transitions = mutableListOf<DvrSessionManager.Transition>()
@@ -92,6 +85,28 @@ class DvrStructureTest {
         assertTrue(transitions.any { it.reason == "mock-list" && it.result == "entered" })
         assertTrue(transitions.any { it.reason == "mock-list" && it.result == "left" })
         assertTrue(!inFileList)
+    }
+
+    @Test fun sessionManagerReentersFileListModeAfterDvrDropsItDuringUpload() {
+        var inFileList = false
+        var enters = 0
+        var leaves = 0
+        val transitions = mutableListOf<DvrSessionManager.Transition>()
+        val manager = DvrSessionManager(
+            isInFileList = { inFileList },
+            enterFileList = { inFileList = true; enters++ },
+            leaveFileList = { inFileList = false; leaves++ },
+            log = transitions::add
+        )
+        manager.withFileList("drive-upload") {
+            inFileList = false
+            assertTrue(manager.ensureFileList("stream-reconnect"))
+            assertTrue(inFileList)
+        }
+        assertEquals(2, enters)
+        assertEquals(1, leaves)
+        assertTrue(!inFileList)
+        assertTrue(transitions.any { it.reason == "stream-reconnect" && it.result == "recovered" })
     }
 
     @Test fun thumbnailStatesRetryOnlyFailedFiles() {

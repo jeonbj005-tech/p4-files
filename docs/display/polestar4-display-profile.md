@@ -1,15 +1,18 @@
 # Polestar 4 디스플레이 기준
 
-## 기준 사양과 측정값
+## 개발 기준과 측정값
 
-요청 기준은 센터 디스플레이 15.4인치, 1920×1200, 16:10이다. 패널 사양은 앱 창 크기와 다르며, 실차 논리 DPI·시스템 인셋·앱 창·콘텐츠 크기를 대신하지 않는다.
+사용자가 지정한 개발 기준은 1920×1080, 16:9다. AVD의 유효 해상도를 이 크기에 맞춰 달력과 차량 레이아웃을 확인한다. 이는 실차에서 측정한 패널·DPI·앱 창 크기와 같다는 뜻은 아니다. 실차 논리 DPI·시스템 인셋·앱 창·콘텐츠 크기는 실제 차량에서 따로 측정할 때까지 미검증으로 둔다.
 
 | 환경 | 패널/해상도 | DPI | 앱 영역 및 상태 |
 |---|---:|---:|---|
-| 기존 `P4FilesAAOS33` (`emulator-5554`) | AVD 기본 1080×600, ADB 크기 오버라이드 1920×1200 | 기본 120, 오버라이드 160 | 기존 환경은 유지. `dumpsys display`에서 오버라이드 앱 영역 1920×1104 확인 |
-| 기존 `P4SoundPlayStore34` (`emulator-5556`) | 1080×600 가로 | 120 | P4 Sound 화면/오버레이가 보여 P4 Files 단독 기준샷으로 쓰지 않음 |
-| 신규 `P4DisplayAAOS1920x1200_TEMP160` (`emulator-5558`) | 기본 1920×1200 가로, Android Automotive API 33 | 160 임시값 | 전용 AVD. 실차 DPI 측정값이 아니며 앱 창·인셋은 자동 진단 보고서에서 별도 수집 |
-| Polestar 4 실차 | 요청 기준 1920×1200 | 미측정 | 실제 앱 창, 시스템 바, 콘텐츠 영역, 호환성 동작과 승인 권한은 미검증 |
+| 현재 `P4Polestar4FHD1920x1080_API34` (`emulator-5556`, v1.83) | 물리·유효 1920×1080 가로, 크기 오버라이드 없음 | ADB 기본 160; 앱 논리 229 | 앱 WindowMetrics 1920×1080, 상/하 인셋 76/96px, 보이는 콘텐츠 1852×866px, 본문 스크롤 영역 641px. 차량·와이드 레이아웃 선택. CUA 창 캡처 오류로 달력 셀의 픽셀 렌더링은 미확인; DVR endpoint 없음; 실차 DPI 미검증 |
+| 이전 측정 `P4FilesAAOS33` (`emulator-5554`, 당시) | AVD 기본 1080×600, ADB 크기 오버라이드 1920×1200 | 기본 120, 오버라이드 160 | 과거 측정. 현재 동일 serial의 프로파일은 아래 `Automotive_1408p_landscape` |
+| 이전 측정 `P4SoundPlayStore34` (`emulator-5556`, 당시) | 1080×600 가로 | 120 | 과거 P4 Sound 화면/오버레이 환경. 현재 동일 serial의 폰 프로파일은 아래 `P4FilesPhone34` |
+| 현재 `P4Polestar4FHD1920x1080_API34` (`emulator-5556`) | 새 Android Automotive API 34-ext9 AVD, 물리·유효 1920×1080 가로, 크기 오버라이드 없음 | ADB 기본 160; 앱 논리 229 | v1.70 창 1920×1080, 인셋 상/하 76/96px, 안전 콘텐츠 1852×866px; 차량/와이드 선택, 잘린 노드 0개, 세로 넘침 없음. 월 이동·날짜 선택도 터치 확인. [화면·진단 보고서](reports/display-diagnostics.md). AVD에 DVR endpoint가 없어 목록은 비어 있음; 실차 DPI 미검증 |
+| 이전 차량 AVD 삭제됨 `P4FilesVehicleFHD1920x1080_API34` 및 기존 1408p 프로파일 | 이전 AAOS 개발 AVD | 해당 없음 | 사용자가 요청한 새 시뮬레이터 시작에 맞춰 제거하고 위의 새 이름으로 생성함 |
+| 이전 폰 확인 AVD `P4FilesPhone34` (`emulator-5554`, API 34) | 1080×1920 세로 | ADB 기본 420 | 과거 폰 UI 점검용. 폰 앱 소스는 v1.84에서 제거했으며 현재 앱 검증 대상이 아님 |
+| Polestar 4 실차 | 개발 요청 기준 1920×1080 | 미측정 | 실제 패널·DPI, 앱 창, 시스템 바, 콘텐츠 영역, 호환성 동작과 승인 권한은 미검증 |
 
 `aaos-current.png`와 `phone-current.png`는 초기 진단 때 각 AVD에서 P4 Sound가 앞에 있던 증거다. 이후 P4 Files를 전용 AAOS AVD에 실행해 `p4-before-dashcam.png`와 `p4-before-home.png`를 기준 화면으로 저장했다. AVD에 차량 DVR 주소 `198.18.37.20`은 연결되지 않는다.
 
@@ -17,7 +20,7 @@
 
 ## UI 및 원인 분석
 
-- 차량 화면은 `MainActivity`의 Kotlin 네이티브 Android Views다. Compose, WebView, XML 화면 레이아웃은 없다. 폰 확인 화면은 `PhoneStatusActivity`로 별도 구현됐다.
+- 차량 화면은 `MainActivity`의 Kotlin 네이티브 Android Views다. Compose, WebView, XML 화면 레이아웃은 없다. 폰 앱 코드는 v1.84에서 제거했다.
 - Manifest에는 고정 방향, 화면 크기 호환 모드나 고정 앱 폭이 없다. 화면 치수는 dp/sp를 쓰고 루트에는 가로 스크롤 가능한 액션 줄과 세로 ScrollView가 있다.
 - 차량 UI 선택은 Automotive 기능을 우선하며, 호환 차량이 아닌 경우 가로·600dp 조건을 사용한다. 가로 700dp부터 와이드 2단 레이아웃을 선택한다.
 - 초기 AVD 스크린샷은 앱이 아닌 P4 Sound가 보였고, 앱 소스에는 구성 변경을 Manifest에서 받으면서 화면을 다시 그리지 않는 경로가 있었다. 앱 창의 현재 폭을 `WindowManager.currentWindowMetrics`로 구하고, 방향·창 크기 변경 때 현재 화면을 다시 배치하도록 수정했다. API 30 미만은 `Configuration.screenWidthDp`를 사용한다.
@@ -26,24 +29,24 @@
 
 ## AVD 구성 및 복구
 
-신규 Android Automotive API 33 AVD를 생성하거나 동일 프로파일 설정을 확인한다. 기존 AVD를 삭제하지 않고, `-wipe-data`도 사용하지 않는다.
+전용 Android Automotive API 34-ext9 AVD를 생성하거나 동일 프로파일 설정을 확인한다. AVD의 가상 패널 자체를 1920×1080으로 설정한다. 새로 만드는 경우 차량 AVD 이름을 기존 인스턴스와 구분해 지정한다.
 
 ```powershell
-.\tools\New-P4DisplayAvd.ps1
+.\tools\New-P4DisplayAvd.ps1 -Name P4Polestar4FHD1920x1080_API34
 ```
 
-이 프로파일의 해상도는 1920×1200, 초기 방향은 가로다. `TEMP160`은 임시 DPI를 뜻한다. 실차 DPI를 모르는 상태에서 비교 실행을 재현하기 위한 값이다.
+이 프로파일은 가상 패널 1920×1080, 초기 방향 가로, 임시 160dpi다. 에뮬레이터 캡처는 1920×1080 픽셀로 출력되지만, 160dpi와 앱 인셋이 Polestar 실차와 같다는 뜻은 아니다.
 
-기존 AVD에 임시 1920×1200@160 오버라이드를 적용할 때 원래 설정을 저장하고:
+개발 중인 AAOS AVD에 임시 1920×1080@160 오버라이드를 적용할 때 원래 설정을 저장하고:
 
 ```powershell
-.\tools\Set-P4DisplayProfile.ps1 -Action Configure -Serial emulator-5558
+.\tools\Set-P4DisplayProfile.ps1 -Action Configure -Serial emulator-5554
 ```
 
 검증 뒤에는 원래 크기·밀도 오버라이드를 복구한다:
 
 ```powershell
-.\tools\Set-P4DisplayProfile.ps1 -Action Restore -Serial emulator-5558
+.\tools\Set-P4DisplayProfile.ps1 -Action Restore -Serial emulator-5554
 ```
 
 스크립트는 `ro.kernel.qemu=1`인 에뮬레이터에서만 동작한다. 복구 정보는 `%LOCALAPPDATA%\P4FilesDisplayProfile`에 저장하며, 실제 기기는 거부한다.
@@ -53,7 +56,7 @@
 앱을 실행하고 디스플레이 덤프, `WindowMetrics` 로그, 접근성 트리, 스크린샷, 레이아웃 판정과 기준 이미지 비교를 저장한다:
 
 ```powershell
-py -3 tools/verify_display.py --serial emulator-5558 --baseline docs/display/p4-before-dashcam.png
+py -3 tools/verify_display.py --serial emulator-5556 --baseline docs/display/p4-before-dashcam.png
 ```
 
 결과는 `docs/display/reports/display-diagnostics.json`과 `.md`, 스크린샷 PNG/XML 및 비교 이미지다. 검사 항목은 물리·유효 해상도, 논리 밀도, 앱 창과 콘텐츠 영역, 시스템 인셋, 잘린 접근성 노드, 차량/와이드 레이아웃, 호환성 제약, 세로 콘텐츠 넘침이다. 화면 비교 수치는 시각 변화량이며 기준 이미지와 픽셀이 같아야 한다는 뜻은 아니다.

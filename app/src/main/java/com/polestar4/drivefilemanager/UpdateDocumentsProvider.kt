@@ -3,6 +3,7 @@ package com.polestar4.drivefilemanager
 import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.net.Uri
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -114,6 +115,15 @@ class UpdateDocumentsProvider : DocumentsProvider() {
         )
 
         fun updateDirectory(context: Context) = File(context.filesDir, "Updates")
+
+        fun documentUri(context: Context, file: File): Uri {
+            val directory = updateDirectory(context).canonicalFile
+            val candidate = file.canonicalFile
+            require(candidate.parentFile == directory && candidate.isFile && APK_FILE.matches(candidate.name)) {
+                "검증된 P4 Files 업데이트 APK만 가상 저장소에 노출할 수 있습니다."
+            }
+            return DocumentsContract.buildDocumentUri(AUTHORITY, candidate.name)
+        }
 
         fun notifyRepositoryChanged(context: Context) {
             context.contentResolver.notifyChange(DocumentsContract.buildRootsUri(AUTHORITY), null)

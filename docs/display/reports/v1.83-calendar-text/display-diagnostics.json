@@ -1,0 +1,64 @@
+{
+  "appVersion": {
+    "versionName": "1.83",
+    "versionCode": 93,
+    "installedOnAaosAvd": true
+  },
+  "avd": {
+    "name": "P4Polestar4FHD1920x1080_API34",
+    "serial": "emulator-5556",
+    "apiLevel": 34,
+    "bootCompleted": true,
+    "physicalSizePx": [1920, 1080],
+    "wmSizeOverride": null,
+    "wmDensityDpi": 160,
+    "rotation": 0
+  },
+  "appWindow": {
+    "foregroundActivity": "com.polestar4.drivefilemanager/.MainActivity",
+    "displayId": 0,
+    "boundsPx": [0, 0, 1920, 1080],
+    "systemBarsInsetsPx": {
+      "left": 0,
+      "top": 76,
+      "right": 0,
+      "bottom": 96
+    },
+    "visibleContentBoundsPx": [34, 101, 1886, 967],
+    "visibleContentSizePx": [1852, 866],
+    "bodyScrollExtentPx": 636,
+    "logicalDensityDpi": 229,
+    "logicalDensity": 1.43125,
+    "orientation": "landscape",
+    "automotiveLayout": true,
+    "wideLayout": true,
+    "compatibleWidthLimitDp": 0
+  },
+  "calendarFix": {
+    "dateWidthRatio": 0.44,
+    "dateAndVideoCountTopAligned": true,
+    "categorySlots": ["continuous", "emergency", "surround", "photo"],
+    "categoryWidthsWeightedByLabelLength": true,
+    "emptyCategoryRowsAreSafe": true,
+    "regression": "v1.82 empty category row divided by zero in dashcamDayCell onSizeChanged; v1.83 returns no text slots for an empty row"
+  },
+  "verification": {
+    "vehicleUnitTests": {"passed": 38, "failed": 0},
+    "phoneUnitTests": {"passed": 38, "failed": 0},
+    "vehicleLint": "passed",
+    "phoneLint": "passed",
+    "vehicleApkBuild": "passed",
+    "phoneApkBuild": "passed",
+    "vehicleApkInstalledAndStarted": true,
+    "fatalRuntimeExceptionOnV183Startup": false,
+    "visualScreenshotCaptured": false,
+    "computerUseCaptureError": "encode latest capture frame failed: window crop is outside captured monitor",
+    "dvrEndpointReachableFromAvd": false,
+    "realVehicleTypography": "unverified"
+  },
+  "artifacts": {
+    "vehicleApk": "app/build/outputs/apk/vehicle/debug/app-vehicle-debug.apk",
+    "phoneApk": "app/build/outputs/apk/phone/debug/app-phone-debug.apk",
+    "publicReleaseCreated": false
+  }
+}

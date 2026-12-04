@@ -6,12 +6,16 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 
 class DriveUploadProtocolTest {
     @Test fun transientIoRetriesButUserCodeFailuresDoNot() {
         assertTrue(shouldRetryTransfer(InterruptedIOException("timeout"),0))
         assertTrue(shouldRetryTransfer(IOException("unexpected end of stream"),7))
+        assertTrue(shouldRetryTransfer(IOException("DVR HTTP 403: {\"message\":\"DVR unavailable\",\"error\":1}"),0))
+        assertTrue(shouldRetryTransfer(IOException("DVR HTTP 403: file-list mode disabled"),0))
+        assertFalse(shouldRetryTransfer(IOException("DVR HTTP 403: access denied"),0))
         assertFalse(shouldRetryTransfer(IOException("still broken"),8))
         assertFalse(shouldRetryTransfer(IllegalStateException("bad state"),0))
     }
@@ -21,13 +25,53 @@ class DriveUploadProtocolTest {
         assertEquals("bytes 289406976-293601279/293601280",driveUploadContentRange(289_406_976,293_601_280,293_601_280,true))
     }
 
+    @Test fun interruptedDvrChunkKeepsOnlyDriveAlignedBytesBeforeRetry() {
+        assertEquals(7 * 1024 * 1024, resumableUploadPrefixLength(7 * 1024 * 1024 + 17, false))
+        assertEquals(0, resumableUploadPrefixLength(64 * 1024, false))
+        assertEquals(64 * 1024, resumableUploadPrefixLength(64 * 1024, true))
+    }
+
+    @Test fun partialDvrReadIsKeptWhenStreamFailsMidChunk() {
+        val expected = DRIVE_UPLOAD_ALIGNMENT + 37
+        val source = object : InputStream() {
+            var sent = 0
+            override fun read(): Int = throw IOException("unexpected end of stream")
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (sent >= expected) throw IOException("unexpected end of stream")
+                val count = minOf(length, expected - sent)
+                java.util.Arrays.fill(buffer, offset, offset + count, 0x5a.toByte())
+                sent += count
+                return count
+            }
+        }
+        val buffer = ByteArray(DRIVE_UPLOAD_CHUNK_SIZE)
+        val result = readDvrChunk(source, buffer, buffer.size)
+        assertEquals(expected, result.bytesRead)
+        assertEquals("unexpected end of stream", result.failure?.message)
+        assertEquals(DRIVE_UPLOAD_ALIGNMENT, resumableUploadPrefixLength(result.bytesRead, false))
+        assertEquals(0x5a.toByte(), buffer[expected - 1])
+    }
+
+    @Test fun dvrChunkReportsActualBytesReadForRateSampling() {
+        val reported = mutableListOf<Int>()
+        val result = readDvrChunk("dvr-data".byteInputStream(), ByteArray(32), 8, reported::add)
+        assertEquals(8, result.bytesRead)
+        assertEquals(listOf(8), reported)
+    }
+
+    @Test fun transferRateUsesReadableUnits() {
+        assertEquals("0 B/s", transferRateLabel(0))
+        assertEquals("2 KB/s", transferRateLabel(2 * 1024))
+        assertEquals("1.50 MB/s", transferRateLabel(1_572_864))
+    }
+
     @Test fun unknownLengthUsesWildcardUntilFinalChunk() {
         assertEquals("bytes 0-4194303/*",driveUploadContentRange(0,4_194_304,0,false))
         assertEquals("bytes 4194304-4194310/4194311",driveUploadContentRange(4_194_304,4_194_311,0,true))
     }
 
     @Test fun uploading280MiBUsesSeventy4MiBChunksWithoutGaps() {
-        val total=280L*1024*1024;val chunk=4L*1024*1024;var start=0L;var count=0
+        val total=280L*1024*1024;val chunk=DRIVE_UPLOAD_CHUNK_SIZE.toLong();var start=0L;var count=0
         while(start<total){val end=minOf(start+chunk,total);val range=driveUploadContentRange(start,end,total,end==total);assertEquals("bytes $start-${end-1}/$total",range);start=end;count++}
         assertEquals(70,count)
     }
@@ -39,11 +83,4 @@ class DriveUploadProtocolTest {
         assertThrows(IOException::class.java){uploadChunkProgress(4_194_305,0,4_194_304)}
     }
 
-    @Test fun onlyMissingOrInaccessibleWakeStatusFilesAreRecreated() {
-        assertTrue(isStaleWakeStatusFailure("notFound"))
-        assertTrue(isStaleWakeStatusFailure("insufficientFilePermissions"))
-        assertTrue(isStaleWakeStatusFailure("appNotAuthorizedToFile"))
-        assertFalse(isStaleWakeStatusFailure("storageQuotaExceeded"))
-        assertFalse(isStaleWakeStatusFailure("rateLimitExceeded"))
-    }
 }
