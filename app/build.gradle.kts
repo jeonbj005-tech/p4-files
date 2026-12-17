@@ -11,7 +11,7 @@ fun quotedBuildValue(name: String): String =
 
 android {
     namespace = "com.polestar4.drivefilemanager"; compileSdk = 35
-    defaultConfig { applicationId = "com.polestar4.drivefilemanager"; minSdk = 26; targetSdk = 35; versionCode = 104; versionName = "1.94"
+    defaultConfig { applicationId = "com.polestar4.drivefilemanager"; minSdk = 26; targetSdk = 35; versionCode = 106; versionName = "1.96"
         buildConfigField("String", "TV_OAUTH_CLIENT_ID", "\"\"")
         buildConfigField("String", "TV_OAUTH_CLIENT_SECRET", "\"\"")
     }

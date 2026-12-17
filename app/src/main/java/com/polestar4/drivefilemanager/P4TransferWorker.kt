@@ -16,6 +16,12 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
     companion object { private const val CHANNEL="p4_transfers" }
     private var lastCheckpointAt=0L
     private var lastCheckpointBytes=0L
+    override fun onStopped() {
+        super.onStopped()
+        val id = inputData.getString("taskId") ?: return
+        TransferDiagnostics.event(applicationContext,"TRANSFER","WORK_STOPPED",id,
+            "sdk=${Build.VERSION.SDK_INT} reason=${if(Build.VERSION.SDK_INT>=31) stopReason else "unknown"}")
+    }
     override fun doWork():Result{
         val id=inputData.getString("taskId")?:return Result.failure();val task=TransferStore.get(applicationContext,id)?:return Result.failure()
         if(task.status=="CANCELED"||task.status=="PAUSED"){TransferDiagnostics.event(applicationContext,"TRANSFER","SKIP",id,"status=${task.status}");return Result.success()}
@@ -28,7 +34,18 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
         val networkMonitor=if(isDvrTransfer)TransferNetworkMonitor(applicationContext,id)else null
         TransferDiagnostics.event(applicationContext,"TRANSFER","START",id,"kind=${task.kind} bytes=${task.size} offset=${task.progress} attempt=${runAttemptCount}")
         lastCheckpointAt=System.currentTimeMillis();lastCheckpointBytes=task.progress
-        TransferStore.update(applicationContext,id){it.copy(status="RUNNING",error="",phase="")};setForegroundAsync(foreground(task,task.progress)).get()
+        TransferStore.update(applicationContext,id){it.copy(status="RUNNING",error="",phase="")}
+        try {
+            setForegroundAsync(foreground(task,task.progress)).get()
+        } catch (failure: Exception) {
+            networkMonitor?.close()
+            val reason = (failure.cause ?: failure).javaClass.simpleName
+            TransferDiagnostics.event(applicationContext,"TRANSFER","FOREGROUND_BLOCKED",id,"sdk=${Build.VERSION.SDK_INT} reason=$reason")
+            TransferStore.update(applicationContext,id) {
+                if (it.status=="RUNNING") it.copy(status="PAUSED",phase="",error="백그라운드 전송 시작 실패 ($reason). 앱에서 재개하세요.") else it
+            }
+            return Result.failure()
+        }
         val rateMonitor=if(isDvrTransfer)TransferRateMonitor{dvrRate,driveRate,sampledAt->
             val latest=TransferStore.get(applicationContext,id)?:return@TransferRateMonitor
             if(latest.status!="RUNNING")return@TransferRateMonitor
@@ -48,20 +65,23 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
                 var uploadedId=task.remoteId
                 if(uploadedId.isBlank()){
                     val dashcam=DashcamApi.shared
-                    uploadedId=dashcam.withFileList("drive-upload"){
+                    if (!api.connected) throw AuthFailure("TOKEN_MISSING","Google Drive에 다시 로그인하세요.")
+                    val staged = stageRecording(task, dashcam, rateMonitor)
+                    fun upload(): String =
                         api.uploadResumableFrom(
-                            {offset->dashcam.openStream(task.source,offset,DVR_UPLOAD_SOURCE_WINDOW_SIZE){stage,detail->TransferDiagnostics.event(applicationContext,"DVR_STREAM",stage,id,detail)}},
+                            {offset->if (staged != null) staged.inputStream().apply { channel.position(offset) }
+                            else dashcam.openStream(task.source,offset,dvrWindow(task.size,offset)){stage,detail->TransferDiagnostics.event(applicationContext,"DVR_STREAM",stage,id,detail)}},
                             task.name,task.mime,task.parent,task.size,task.session,
                             {session->TransferStore.update(applicationContext,id){it.copy(session=session)}},
                             {n->checkpoint(id,task,n)},
-                            {stage,bytes->rateMonitor?.record(stage,bytes)},
+                            {stage,bytes->if(staged==null || stage==TransferRateStage.DRIVE_WRITE)rateMonitor?.record(stage,bytes)},
                             traceId=id,
                             onPhase={phase->
-                                TransferStore.update(applicationContext,id){if(it.status=="RUNNING")it.copy(phase=phase) else it}
+                                TransferStore.update(applicationContext,id){if(it.status=="RUNNING")it.copy(phase=if(staged!=null && phase.startsWith("차량 DVR")) "원본 읽는 중" else phase) else it}
                                 val latest=TransferStore.get(applicationContext,id)
                                 if(latest?.status=="RUNNING")setForegroundAsync(foreground(latest,latest.progress))
                             },
-                            sourceWindowBytes=DVR_UPLOAD_SOURCE_WINDOW_SIZE,
+                            sourceWindowBytes=if(staged!=null) Long.MAX_VALUE else dvrWindow(task.size,0),
                             recoverSourceMode={error->
                                 if(!error.message.orEmpty().contains("DVR HTTP 403",true))false else{
                                     TransferDiagnostics.event(applicationContext,"DVR_STREAM","MODE_REENTRY_START",id,"message=${error.message.orEmpty()}")
@@ -69,15 +89,16 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
                                 }
                             }
                         )
-                    }
+                    uploadedId = if (staged != null) upload() else dashcam.withFileList("drive-upload") { upload() }
                     TransferStore.update(applicationContext,id){it.copy(remoteId=uploadedId)}
+                    staged?.delete()
                 }
             }else if(task.kind=="DOWNLOAD_URI"){
                 val target=Uri.parse(task.source)
                 val temp=File(applicationContext.cacheDir,"transfer-$id.part")
                 TransferDiagnostics.event(applicationContext,"DOWNLOAD","RESUMABLE_START",id,"existingBytes=${temp.length()} expectedBytes=${task.size}")
                 if(task.size>0&&temp.length()>task.size)temp.delete()
-                if(task.size<=0||temp.length()!=task.size)api.downloadResumable(task.remoteId,temp){done->checkpoint(id,task,done)}
+                if(task.size<=0||temp.length()!=task.size)api.downloadResumable(task.remoteId,temp,task.size){done->checkpoint(id,task,done)}
                 if(task.size>0&&temp.length()!=task.size)throw java.io.IOException("원본 다운로드 크기가 예상과 다릅니다. ${temp.length()}/${task.size} bytes")
                 TransferStore.update(applicationContext,id){it.copy(progress=temp.length(),phase="선택한 저장 위치에 기록 중")}
                 val output=applicationContext.contentResolver.openOutputStream(target,"wt")?:throw java.io.IOException("선택한 위치에 쓸 수 없습니다.")
@@ -89,7 +110,7 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
                 val dir=File(applicationContext.getExternalFilesDir(null),"Downloads").apply{mkdirs()};val safe=task.name.replace(Regex("[\\\\/:*?\"<>|]"),"_").take(150).ifBlank{"file"};var out=File(dir,safe);var n=1;while(out.exists())out=File(dir,"${n++}_$safe")
                 val temp=File(applicationContext.cacheDir,"transfer-$id.part")
                 if(task.size>0&&temp.length()>task.size)temp.delete()
-                if(task.size<=0||temp.length()!=task.size)api.downloadResumable(task.remoteId,temp){done->checkpoint(id,task,done)}
+                if(task.size<=0||temp.length()!=task.size)api.downloadResumable(task.remoteId,temp,task.size){done->checkpoint(id,task,done)}
                 if(task.size>0&&temp.length()!=task.size)throw java.io.IOException("Drive 다운로드 크기가 맞지 않습니다. ${temp.length()}/${task.size} bytes")
                 if(!temp.renameTo(out)){temp.inputStream().use{input->out.outputStream().use{input.copyTo(it)}};temp.delete()}
                 TransferStore.update(applicationContext,id){it.copy(source=Uri.fromFile(out).toString(),progress=out.length())}
@@ -107,6 +128,55 @@ class P4TransferWorker(ctx:Context,params:WorkerParameters):Worker(ctx,params){
         }catch(e:AuthFailure){TransferDiagnostics.event(applicationContext,"TRANSFER","AUTH_FAILED",id,"code=${e.code} message=${e.message.orEmpty()}");TransferStore.update(applicationContext,id){it.copy(status="FAILED",error="${e.code}: ${e.message}")};Result.failure()
         }catch(e:Exception){TransferDiagnostics.event(applicationContext,"TRANSFER","ERROR",id,"type=${e.javaClass.simpleName} message=${e.message.orEmpty()} attempt=$runAttemptCount");retryOrFail(id,e)}finally{rateMonitor?.close();networkMonitor?.close()}
     }
+    private fun stageRecording(task: TransferTask, dashcam: DashcamApi, rate: TransferRateMonitor?): File? {
+        if (task.size <= 0) return null
+        val file = File(applicationContext.cacheDir, "dvr-${task.id}.part")
+        if (file.length() > task.size && !file.delete()) throw java.io.IOException("임시 파일 초기화 실패")
+        val start = file.length()
+        if (start == task.size) return file
+        if (file.parentFile!!.usableSpace - 128L * 1024 * 1024 < task.size - start) {
+            TransferDiagnostics.event(applicationContext,"DVR_CACHE","STREAM_FALLBACK",task.id,"bytes=${task.size}")
+            file.delete()
+            return null
+        }
+        fun active() {
+            if (isStopped || TransferStore.get(applicationContext,task.id)?.status != "RUNNING")
+                throw InterruptedIOException("transfer paused")
+        }
+        active()
+        TransferDiagnostics.event(applicationContext,"DVR_CACHE","START",task.id,"offset=$start bytes=${task.size}")
+        var last = 0L
+        dashcam.withFileList("stage-recording") {
+            java.io.FileOutputStream(file,true).use { out ->
+                var previous = start
+                copyDvrRecording(task.size,out,{ done ->
+                    rate?.record(TransferRateStage.DVR_READ,done-previous)
+                    previous = done
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now-last >= 500 || done == task.size) {
+                        active()
+                        last = now
+                        TransferStore.update(applicationContext,task.id){it.copy(phase="원본 준비 ${done*100/task.size}%")}
+                    }
+                },{
+                    active()
+                    val state = runCatching { dashcam.probeRecordingState() }.getOrDefault("unknown")
+                    TransferDiagnostics.event(applicationContext,"DVR_CACHE","CHECK_MODE",task.id,"state=$state offset=${file.length()}")
+                    dashcam.ensureFileListForUpload("stage-reconnect")
+                },start) { offset, size ->
+                    active()
+                    dashcam.openStream(task.source,offset,size,expectedTotal=task.size) { stage,detail ->
+                        TransferDiagnostics.event(applicationContext,"DVR_STREAM",stage,task.id,detail)
+                    }
+                }
+            }
+        }
+        active()
+        if (file.length() != task.size) throw java.io.IOException("DVR 원본 크기 불일치")
+        TransferDiagnostics.event(applicationContext,"DVR_CACHE","READY",task.id,"bytes=${task.size}")
+        return file
+    }
+
     private fun retryOrFail(id:String,error:Exception):Result{
         val current=TransferStore.get(applicationContext,id)
         if(isStopped||current?.status in setOf("PAUSED","CANCELED"))return Result.success()

@@ -22,14 +22,14 @@ object TransferDiagnostics {
     fun event(context: Context, area: String, event: String, traceId: String = "", detail: String = "") {
         val safe = sanitize(detail)
         val trace = traceId.takeIf { it.isNotBlank() }?.let { " trace=${it.take(8)}" }.orEmpty()
-        val line = "${timestamp.get().format(Date())} | ${area.take(32)} | ${event.take(40)}$trace${if (safe.isBlank()) "" else " | $safe"}\n"
+        val line = "${checkNotNull(timestamp.get()).format(Date())} | ${area.take(32)} | ${event.take(40)}$trace${if (safe.isBlank()) "" else " | $safe"}\n"
         synchronized(lock) {
             runCatching {
                 val file = logFile(context)
                 if (file.exists() && file.length() + line.toByteArray(Charsets.UTF_8).size > MAX_FILE_BYTES) rotate(file)
                 FileOutputStream(file, true).use { stream ->
                     stream.write(line.toByteArray(Charsets.UTF_8))
-                    stream.fd.sync()
+                    // Closing flushes the stream without blocking each network event on fsync.
                 }
             }.onFailure { Log.w(TAG, "could not persist transfer event", it) }
         }
@@ -38,7 +38,8 @@ object TransferDiagnostics {
 
     /** Produces a bounded snapshot; rotated logs are ordered oldest to newest. */
     fun snapshot(context: Context, device: String): File = synchronized(lock) {
-        val target = File(context.cacheDir, "P4Files_${device}_${System.currentTimeMillis()}.log")
+        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.ROOT).format(Date())
+        val target = File(context.cacheDir, "P4Files_${device}_${stamp}.log")
         target.bufferedWriter(Charsets.UTF_8).use { output ->
             output.appendLine("P4 Files transfer diagnostics")
             output.appendLine("device=${sanitize(device)} app=${context.packageName} version=${BuildConfig.VERSION_NAME} android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}")
@@ -81,9 +82,9 @@ internal fun uploadTransferDiagnostics(context: Context, device: String): String
     return try {
         val id = api.uploadDiagnosticLog(snapshot, device)
         TransferDiagnostics.event(context, "LOG_UPLOAD", "SUCCESS", id, "bytes=${snapshot.length()}")
-        id
+        snapshot.name
     } catch (error: Exception) {
         TransferDiagnostics.event(context, "LOG_UPLOAD", "FAILED", detail = "type=${error.javaClass.simpleName} message=${error.message.orEmpty()}")
         throw error
-    }
+    } finally { snapshot.delete() }
 }

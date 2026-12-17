@@ -52,8 +52,12 @@ object TransferStore {
     fun get(ctx:Context,id:String)=list(ctx).firstOrNull{it.id==id}
     @Synchronized fun put(ctx:Context,task:TransferTask){save(ctx,list(ctx).filterNot{it.id==task.id}+task)}
     @Synchronized fun update(ctx:Context,id:String,change:(TransferTask)->TransferTask){val all=list(ctx);save(ctx,all.map{if(it.id==id)change(it).copy(updated=System.currentTimeMillis()) else it})}
-    @Synchronized fun delete(ctx:Context,id:String){save(ctx,list(ctx).filterNot{it.id==id})}
-    @Synchronized fun clearFinished(ctx:Context){save(ctx,list(ctx).filter{it.status in setOf("QUEUED","RUNNING","RETRYING","PAUSED")})}
+    @Synchronized fun delete(ctx:Context,id:String){java.io.File(ctx.cacheDir,"dvr-$id.part").delete();save(ctx,list(ctx).filterNot{it.id==id})}
+    @Synchronized fun clearFinished(ctx:Context){
+        val (keep, removed) = list(ctx).partition { it.status in setOf("QUEUED","RUNNING","RETRYING","PAUSED") }
+        removed.forEach { java.io.File(ctx.cacheDir,"dvr-${it.id}.part").delete() }
+        save(ctx,keep)
+    }
 }
 
 object TransferManager {
@@ -114,7 +118,7 @@ object TransferManager {
         WorkManager.getInstance(ctx).enqueueUniqueWork(uniqueName(id),ExistingWorkPolicy.KEEP,req);return id
     }
     fun pause(ctx:Context,id:String){TransferStore.get(ctx,id)?.let{if(it.workId.isNotBlank())WorkManager.getInstance(ctx).cancelWorkById(UUID.fromString(it.workId))};TransferStore.update(ctx,id){it.copy(status="PAUSED")}}
-    fun cancel(ctx:Context,id:String){TransferStore.get(ctx,id)?.let{if(it.workId.isNotBlank())WorkManager.getInstance(ctx).cancelWorkById(UUID.fromString(it.workId))};TransferStore.update(ctx,id){it.copy(status="CANCELED")}}
+    fun cancel(ctx:Context,id:String){TransferStore.get(ctx,id)?.let{if(it.workId.isNotBlank())WorkManager.getInstance(ctx).cancelWorkById(UUID.fromString(it.workId))};TransferStore.update(ctx,id){it.copy(status="CANCELED")};java.io.File(ctx.cacheDir,"dvr-$id.part").delete()}
     fun delete(ctx:Context,id:String){
         TransferStore.get(ctx,id)?.let{task->
             if(task.workId.isNotBlank())runCatching{WorkManager.getInstance(ctx).cancelWorkById(UUID.fromString(task.workId))}

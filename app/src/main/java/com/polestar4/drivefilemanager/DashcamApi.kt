@@ -152,16 +152,12 @@ class DashcamApi {
     }
 
     fun download(media:Media,out:OutputStream,progress:(Long)->Unit={}){
-        val c=connection(media.url)
-        try {
-            val code=c.responseCode
-            if(code==403)throw IOException("DVR HTTP 403: 파일목록 모드가 해제되어 다운로드를 중단했습니다.")
-            if(code !in 200..299)throw IOException("DVR HTTP $code")
-            c.inputStream.use{input->val buffer=ByteArray(256*1024);var total=0L;while(true){val n=input.read(buffer);if(n<0)break;out.write(buffer,0,n);total+=n;progress(total)}}
-        } finally { c.disconnect() }
+        copyDvrRecording(media.size, out, progress, { ensureFileListForUpload("download-resume") }) { offset, size ->
+            openStream(media.url, offset, size, media.size)
+        }
     }
 
-    fun openStream(url:String,offset:Long=0,maxBytes:Long=Long.MAX_VALUE,trace:(String,String)->Unit={_,_->}):InputStream{
+    fun openStream(url:String,offset:Long=0,maxBytes:Long=Long.MAX_VALUE,expectedTotal:Long=0,trace:(String,String)->Unit={_,_->}):InputStream{
         require(offset>=0)
         require(maxBytes>0)
         val bounded=maxBytes<Long.MAX_VALUE
@@ -178,11 +174,13 @@ class DashcamApi {
             val code=c.responseCode
             trace("OPEN_RESPONSE","http=$code contentLength=${c.getHeaderFieldLong("Content-Length",-1L)} contentRange=${c.getHeaderField("Content-Range").orEmpty()}")
             if(code==403){
-                val body=runCatching{c.errorStream?.bufferedReader()?.use{it.readText()}.orEmpty()}.getOrDefault("")
+                val body=runCatching{c.errorStream?.bufferedReader()?.use{it.readText().take(240)}.orEmpty()}.getOrDefault("")
                 trace("HTTP_FORBIDDEN","body=$body")
-                throw IOException("DVR HTTP 403: ${body.ifBlank{"DVR unavailable"}.take(240)}")
+                throw IOException("DVR HTTP 403: ${body.ifBlank{"Forbidden"}.take(240)}")
             }
             if(code !in 200..299)throw IOException("DVR HTTP $code")
+            if (code == 200 && expectedTotal > 0 && c.getHeaderFieldLong("Content-Length",expectedTotal) != expectedTotal)
+                throw IOException("DVR 원본 크기가 변경되었습니다. 목록을 새로고침하세요.")
             val input=c.inputStream
             var skipped=0L
             val parsedRange=if(code==206)c.getHeaderField("Content-Range")?.let{value->
@@ -196,6 +194,14 @@ class DashcamApi {
                 if(rangeStart!=offset||rangeEnd==null||rangeEnd<offset)throw IOException("DVR 범위 응답이 업로드 위치와 다릅니다.")
             }
             if(offset>0&&code!=206){skipFully(input,offset);skipped=offset}
+            if (code == 206) {
+                val total = parsedRange?.third
+                if (expectedTotal > 0 && total != null && total != expectedTotal)
+                    throw IOException("DVR 원본 크기가 변경되었습니다. 목록을 새로고침하세요.")
+                val end = parsedRange?.second ?: throw IOException("DVR 범위 응답 누락")
+                if (total != null && end >= total) throw IOException("DVR 범위가 파일 크기를 초과했습니다.")
+                if (!bounded && (total == null || end != total - 1)) throw IOException("DVR 원본 끝 위치를 확인할 수 없습니다.")
+            }
             if(bounded&&code==206){
                 val end=parsedRange?.second?:throw IOException("DVR 범위 응답의 끝 위치를 확인할 수 없습니다.")
                 val requestedEnd=offset+maxBytes-1
@@ -204,6 +210,8 @@ class DashcamApi {
             }
             val declaredLength=c.getHeaderFieldLong("Content-Length",-1L)
             val rangeLength=parsedRange?.let{range->range.first?.let{start->range.second?.let{end->end-start+1}}}
+            if (rangeLength != null && declaredLength >= 0 && rangeLength != declaredLength)
+                throw IOException("DVR Content-Range와 Content-Length 불일치")
             val responseLength=when{
                 declaredLength>=0->(declaredLength-skipped).coerceAtLeast(0)
                 rangeLength!=null->rangeLength

@@ -99,11 +99,17 @@ class DriveApi(private val ctx: Context) {
     fun uploadDiagnosticLog(file:File,device:String):String{
         if(!file.isFile||file.length()<=0)throw IOException("진단 로그 파일이 비어 있습니다.")
         val folder=findDiagnosticsFolder(create=true)?:throw IOException("Drive 진단 로그 폴더를 만들 수 없습니다.")
-        return uploadResumableFrom(
+        val id = uploadResumableFrom(
             {offset->FileInputStream(file).apply{skipFully(this,offset)}},
             file.name,"text/plain",folder,file.length(),"",{}, {},
             traceId="diagnostic-${device.take(12)}-${System.currentTimeMillis()}"
         )
+        val metadata = request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?fields=name,size,parents,trashed")
+        val saved = try { check(response(metadata)) } finally { metadata.disconnect() }
+        if (saved.optBoolean("trashed") || saved.optString("name") != file.name ||
+            saved.optLong("size",-1) != file.length() || saved.optJSONArray("parents")?.optString(0) != folder)
+            throw IOException("Drive 진단 로그 저장 위치 또는 크기를 확인할 수 없습니다.")
+        return id
     }
     fun createFolder(name:String,parent:String):String {
         val c=request("https://www.googleapis.com/drive/v3/files","POST")
@@ -141,13 +147,13 @@ class DriveApi(private val ctx: Context) {
         if(error is AuthFailure)error else IOException("$stage: ${error.message?:error.javaClass.simpleName}",error)
     private fun permanentDvrSourceFailure(error:IOException):Boolean{
         val message=error.message.orEmpty()
-        if(listOf("DVR unavailable","file-list mode","NO_FILE_LIST_MODE","파일목록 모드").any{message.contains(it,true)})return false
+        if(isDvrModeError(message))return false
         val code=Regex("DVR HTTP (\\d{3})",RegexOption.IGNORE_CASE).find(message)?.groupValues?.getOrNull(1)?.toIntOrNull()
         return code in 400..499&&code !in setOf(408,429)
     }
     private fun dvrModeRecoveryFailure(error:IOException):Boolean{
         val message=error.message.orEmpty()
-        return message.contains("DVR HTTP 403",true)&&listOf("DVR unavailable","file-list mode","NO_FILE_LIST_MODE","파일목록 모드").any{message.contains(it,true)}
+        return isDvrModeError(message)
     }
     private fun waitBeforeDvrReconnect(){
         try{Thread.sleep(DVR_RECONNECT_DELAY_MS)}catch(error:InterruptedException){
@@ -156,7 +162,7 @@ class DriveApi(private val ctx: Context) {
         }
     }
     fun uploadResumableFrom(openSource:(Long)->InputStream?,name:String,mime:String,parent:String,length:Long,savedSession:String,onSession:(String)->Unit,progress:(Long)->Unit,onRate:(TransferRateStage,Long)->Unit={_,_->},traceId:String="",onPhase:(String)->Unit={},sourceWindowBytes:Long=Long.MAX_VALUE,recoverSourceMode:(IOException)->Boolean={false}):String{
-        require(sourceWindowBytes>0)
+        require(sourceWindowBytes>0 && (length>0 || sourceWindowBytes==Long.MAX_VALUE))
         val knownLength=length>0
         var session=savedSession;var offset=0L
         fun phase(value:String){runCatching{onPhase(value)}}
@@ -253,6 +259,11 @@ class DriveApi(private val ctx: Context) {
                     waitBeforeDvrReconnect()
                     continue
                 }
+                // Release the vehicle connection before waiting on the cellular uplink.
+                if (sourceWindowBytes != Long.MAX_VALUE && offset + count >= sourceWindowEnd) {
+                    runCatching { stream.close() }
+                    source = null
+                }
                 val last=if(knownLength)offset+uploadCount==length else sourceFailure==null&&sourceEof
                 var accepted=0;var noProgress=0
                 while(accepted<uploadCount){
@@ -291,6 +302,34 @@ class DriveApi(private val ctx: Context) {
     private fun uploadedOffset(c:HttpURLConnection)=driveAcknowledgedOffset(c.getHeaderField("Range"))
     private fun skipFully(input:InputStream,count:Long){var skipped=0L;while(skipped<count){val n=input.skip(count-skipped);if(n>0)skipped+=n else if(input.read()<0)throw EOFException("업로드 재개 위치를 찾을 수 없습니다.") else skipped++}}
     fun download(id:String,output:OutputStream,progress:(Long)->Unit){val c=request(mediaUrl(id));try{if(c.responseCode !in 200..299){check(response(c));throw IOException("다운로드 실패")};c.inputStream.use{copy(it,output,progress)}}finally{c.disconnect()}}
-    fun downloadResumable(id:String,file:File,progress:(Long)->Unit){var offset=if(file.exists())file.length() else 0L;val c=request("https://www.googleapis.com/drive/v3/files/${Uri.encode(id)}?alt=media");if(offset>0)c.setRequestProperty("Range","bytes=$offset-");try{val code=c.responseCode;if(code !in 200..299){check(response(c));throw IOException("다운로드 실패")};val append=code==206&&offset>0;if(!append)offset=0;FileOutputStream(file,append).use{out->c.inputStream.use{input->val buffer=ByteArray(256*1024);var total=offset;while(true){val n=input.read(buffer);if(n<0)break;out.write(buffer,0,n);total+=n;progress(total)}}}}finally{c.disconnect()}}
+    fun downloadResumable(id:String,file:File,expected:Long,progress:(Long)->Unit) {
+        val offset = file.length()
+        val c = request(mediaUrl(id))
+        try {
+            c.setRequestProperty("Accept-Encoding","identity")
+            if (offset > 0) c.setRequestProperty("Range","bytes=$offset-")
+            val code = c.responseCode
+            if (code !in listOf(200,206)) { check(response(c)); throw IOException("Drive HTTP $code") }
+            val append = code == 206
+            val total = if (append) validateDownloadRange(c.getHeaderField("Content-Range"),offset,expected)
+                else c.getHeaderFieldLong("Content-Length",-1)
+            if (expected > 0 && total >= 0 && expected != total) throw IOException("Drive 원본 크기 변경")
+            var done = if (append) offset else 0L
+            c.inputStream.use { input ->
+                FileOutputStream(file,append).use { out ->
+                    val buffer = ByteArray(256*1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (total >= 0 && done+n > total) throw IOException("Drive 원본 크기 초과")
+                        out.write(buffer,0,n)
+                        done += n
+                        progress(done)
+                    }
+                }
+            }
+            if (total >= 0 && done != total) throw EOFException("Drive 원본 조기 종료 $done/$total")
+        } finally { c.disconnect() }
+    }
     private fun copy(input:InputStream,output:OutputStream,progress:(Long)->Unit){val buffer=ByteArray(256*1024);var total=0L;var last=0L;while(true){val n=input.read(buffer);if(n<0)break;output.write(buffer,0,n);total+=n;if(System.currentTimeMillis()-last>300){progress(total);last=System.currentTimeMillis()}};progress(total)}
 }

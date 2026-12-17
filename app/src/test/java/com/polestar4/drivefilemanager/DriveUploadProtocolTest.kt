@@ -10,6 +10,55 @@ import java.io.InputStream
 import java.io.InterruptedIOException
 
 class DriveUploadProtocolTest {
+    @Test fun resumesCachedPrefixAfterVehicleNginx403() {
+        val error = IOException("DVR HTTP 403: <html> <title>403 Forbidden</title><center>nginx</center>")
+        assertTrue(shouldRetryTransfer(error,0))
+        assertFalse(shouldRetryTransfer(IOException("Drive HTTP 403: <html>403 Forbidden nginx"),0))
+        val prefix = 14 * 1024 * 1024
+        val data = ByteArray(prefix + DRIVE_UPLOAD_CHUNK_SIZE + 29) { (it % 251).toByte() }
+        val out = java.io.ByteArrayOutputStream(data.size)
+        out.write(data,0,prefix)
+        var recovered = false
+        copyDvrRecording(data.size.toLong(),out,{}, { recovered = true },prefix.toLong()) { offset, size ->
+            if (!recovered) throw error
+            data.inputStream(offset.toInt(), size.toInt())
+        }
+        assertTrue(recovered)
+        org.junit.Assert.assertArrayEquals(data,out.toByteArray())
+    }
+
+    @Test fun resumesTruncatedRecordingThenRecovers403WithoutDuplicateBytes() {
+        val data = ByteArray(5 * 1024 * 1024 + 31) { (it % 251).toByte() }
+        val out = java.io.ByteArrayOutputStream()
+        var recovered = 0
+        val offsets = mutableListOf<Long>()
+        copyDvrRecording(data.size.toLong(), out, {}, { recovered++ }) { offset, size ->
+            offsets.add(offset)
+            if (offsets.size == 2) throw IOException("DVR HTTP 403: DVR unavailable")
+            data.inputStream(offset.toInt(), if (offset == 0L) 12345 else size.toInt())
+        }
+        assertEquals(listOf(0L,12345L,12345L,12345L + DRIVE_UPLOAD_CHUNK_SIZE),offsets)
+        assertEquals(1,recovered)
+        org.junit.Assert.assertArrayEquals(data,out.toByteArray())
+    }
+
+    @Test fun unknownSizeDoesNotStopAtWindowBoundary() {
+        val data = ByteArray(DRIVE_UPLOAD_CHUNK_SIZE + 1)
+        val out = java.io.ByteArrayOutputStream()
+        copyDvrRecording(0,out,{}, {}) { _, size ->
+            assertEquals(Long.MAX_VALUE,size)
+            data.inputStream()
+        }
+        assertEquals(data.size,out.size())
+    }
+
+    @Test fun rejectsMismatchedDriveResume() {
+        assertEquals(10L,validateDownloadRange("bytes 4-9/10",4,10))
+        assertThrows(IOException::class.java) { validateDownloadRange("bytes 3-9/10",4,10) }
+        assertThrows(IOException::class.java) { validateDownloadRange("bytes 4-9/11",4,10) }
+        assertThrows(IOException::class.java) { validateDownloadRange(null,4,10) }
+    }
+
     @Test fun transientIoRetriesButUserCodeFailuresDoNot() {
         assertTrue(shouldRetryTransfer(InterruptedIOException("timeout"),0))
         assertTrue(shouldRetryTransfer(IOException("unexpected end of stream"),7))
